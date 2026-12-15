@@ -37,6 +37,11 @@ npm run e2e        # drives the real app (Linux: xvfb-run -a npm run e2e)
 `src/renderer/index.html` is the whole interface. It also still works opened directly in a browser,
 where it saves to localStorage instead of the data file.
 
+## Previewing changes
+
+`npm run preview` bundles the interface into one file, `dist/Planner-preview.html`, that opens in any browser
+(it saves to the browser's localStorage there). Changes are tried out this way first and released only once approved.
+
 ## Releasing a new version
 
 1. Bump `version` in `package.json` (and add a migration if the data shape changed).
