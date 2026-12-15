@@ -1,5 +1,5 @@
 'use strict';
-// End-to-end check of the desktop app: run with `xvfb-run node test/e2e/app.e2e.js [screenshotDir]`.
+// End-to-end check of the desktop app: run with `xvfb-run -a npm run e2e -- [screenshotDir]`.
 const { _electron: electron } = require('playwright');
 const assert = require('assert');
 const fs = require('fs');
@@ -8,7 +8,9 @@ const path = require('path');
 
 (async () => {
   const shots = process.argv[2];
+  const shot = async (win, name) => { if (shots) await win.screenshot({ path: path.join(shots, name + '.png') }); };
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'planner-e2e-'));
+  // Data exactly as the 0.2.0 single-list app saved it.
   fs.writeFileSync(path.join(dir, 'planner-data.json'), JSON.stringify({
     version: 1, theme: 'light', activeListId: 'L1',
     lists: [{ id: 'L1', name: 'Tasks', tasks: [
@@ -16,43 +18,88 @@ const path = require('path');
       { id: 'b', title: 'Renew car insurance', done: false, createdAt: 2 },
       { id: 'c', title: 'Back up photos to the NAS', done: true, createdAt: 3, completedAt: Date.now() },
     ] }],
+    meta: { appVersion: '0.2.0' },
   }));
+  fs.writeFileSync(path.join(dir, 'window-state.json'), JSON.stringify({ width: 1240, height: 760 }));
 
   const launch = () => electron.launch({
     executablePath: require('electron'),
     args: ['--no-sandbox', path.join(__dirname, '..', '..')],
     env: { ...process.env, PLANNER_DATA_DIR: dir },
   });
+  const titles = (win, sel) => win.$$eval(sel, els => els.map(e => e.textContent));
 
   let app = await launch();
   let win = await app.firstWindow();
-  await win.waitForSelector('#activeList .task');
-  assert.deepEqual(await win.$$eval('#activeList .title', els => els.map(e => e.textContent)), ['Book dentist', 'Renew car insurance']);
-  assert.match(await win.textContent('#today'), /v0\.2\.0/);
-  if (shots) await win.screenshot({ path: path.join(shots, 'light.png') });
+  await win.waitForSelector('.panel .task');
+  await win.waitForTimeout(700);
 
-  await win.fill('#taskInput', 'Water the plants');
-  await win.press('#taskInput', 'Enter');
-  await win.click('#activeList .task:first-child .check');
-  await win.waitForTimeout(1200);
+  // Existing tasks show up in the first list.
+  assert.deepEqual(await titles(win, '.panel[data-list="L1"] .title'), ['Book dentist', 'Renew car insurance']);
+  assert.equal(await win.textContent('#navDoneCount'), '1');
+
+  // New list, named straight away.
+  await win.click('#addPanel');
+  await win.waitForTimeout(500);
+  await win.keyboard.type('Groceries');
+  await win.keyboard.press('Enter');
+  const groceries = win.locator('.panel', { hasText: 'Groceries' });
+  await groceries.locator('.composer input').fill('Oat milk');
+  await groceries.locator('.composer input').press('Enter');
+  await groceries.locator('.composer input').fill('Bread');
+  await groceries.locator('.composer input').press('Enter');
+  await win.waitForTimeout(500);
+
+  // Drag "Book dentist" into Groceries, between the two items.
+  const src = await win.locator('.task', { hasText: 'Book dentist' }).boundingBox();
+  const dst = await groceries.locator('.task', { hasText: 'Bread' }).boundingBox();
+  await win.mouse.move(src.x + 60, src.y + src.height / 2);
+  await win.mouse.down();
+  await win.mouse.move(src.x + 70, src.y + src.height / 2 + 10, { steps: 4 });
+  await win.mouse.move(dst.x + 60, dst.y + 6, { steps: 20 });
+  await win.waitForTimeout(350);
+  await shot(win, 'dragging');
+  await win.mouse.up();
+  await win.waitForTimeout(600);
+  assert.deepEqual(await titles(win, '.panel[data-list="L1"] .title'), ['Renew car insurance']);
+  assert.deepEqual(await groceries.locator('.title').allTextContents(), ['Oat milk', 'Book dentist', 'Bread']);
+  await shot(win, 'wide-light');
+
+  // Complete one, then look at Completed.
+  await groceries.locator('.task', { hasText: 'Oat milk' }).locator('.check').click();
+  await win.waitForTimeout(1100);
+  await win.click('.nav-item[data-page="done"]');
+  await win.waitForTimeout(700);
+  assert.deepEqual(await titles(win, '.done-group h3'), ['Tasks', 'Groceries']);
+  await shot(win, 'completed');
+
+  // Dark mode and back to the board.
+  await win.click('.nav-item[data-page="tasks"]');
   await win.click('#themeBtn');
   await win.waitForTimeout(900);
-  if (shots) await win.screenshot({ path: path.join(shots, 'dark.png') });
+  await shot(win, 'wide-dark');
+
+  // Compact view when the window is narrow.
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(430, 780));
+  await win.waitForTimeout(800);
+  assert.ok(await win.locator('.shell.narrow').count());
+  await win.click('.chip:has-text("Groceries")');
+  await win.waitForTimeout(600);
+  await shot(win, 'narrow-dark');
   await app.close();
 
   const saved = JSON.parse(fs.readFileSync(path.join(dir, 'planner-data.json'), 'utf8'));
-  const tasks = saved.lists[0].tasks;
   assert.equal(saved.theme, 'dark');
-  assert.equal(saved.meta.appVersion, '0.2.0');
-  assert.ok(tasks.find(t => t.title === 'Water the plants' && !t.done));
-  assert.ok(tasks.find(t => t.title === 'Book dentist' && t.done));
+  assert.equal(saved.lists.length, 2);
+  assert.deepEqual(saved.lists[1].tasks.filter(t => !t.done).map(t => t.title), ['Book dentist', 'Bread']);
+  assert.deepEqual(saved.lists[1].tasks.filter(t => t.done).map(t => t.title), ['Oat milk']);
 
-  // Reopen: everything is still there.
+  // Reopen: everything is still there, including the narrow size.
   app = await launch();
   win = await app.firstWindow();
-  await win.waitForSelector('#activeList .task');
-  assert.deepEqual(await win.$$eval('#activeList .title', els => els.map(e => e.textContent)), ['Renew car insurance', 'Water the plants']);
-  assert.equal(await win.textContent('#doneCount'), '2');
+  await win.waitForSelector('.panel.current .task');
+  assert.deepEqual(await titles(win, '.panel.current .title'), ['Book dentist', 'Bread']);
+  assert.equal(await win.textContent('#navDoneCount'), '2');
   await app.close();
   console.log('e2e ok:', dir);
 })().catch(e => { console.error(e); process.exit(1); });

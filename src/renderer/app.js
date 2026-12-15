@@ -1,0 +1,735 @@
+(() => {
+  'use strict';
+
+  // ===================== Tunables =====================
+  const CHECK_HOLD_MS      = 450;  // a ticked task lingers this long (fill + strike-through) before leaving
+  const UNCHECK_HOLD_MS    = 260;  // same, for un-ticking in Completed
+  const COLLAPSE_MS        = 320;  // row height collapse when a task leaves a list
+  const ENTER_MS           = 340;  // row grow-in when a task is added
+  const FLIP_MS            = 260;  // rows sliding out of the way while dragging
+  const DROP_MS            = 280;  // dragged row settling into its slot
+  const PANEL_IN_MS        = 420;  // a new list panel appearing
+  const PANEL_OUT_MS       = 380;  // a deleted list panel closing up
+  const DRAG_THRESHOLD_PX  = 5;    // movement before a press becomes a drag, so plain clicks still work
+  const AUTOSCROLL_EDGE_PX = 64;   // distance from an edge where dragging starts auto-scrolling
+  const AUTOSCROLL_MAX_PX  = 18;   // max scroll per frame at the very edge
+  const STAGGER_MS         = 22;   // per-row delay for the fade-in on first load
+  const STAGGER_MAX_ROWS   = 14;   // rows after this appear together, so long lists don't crawl in
+  const NARROW_QUERY       = '(max-width: 760px)'; // below this width, show the compact one-list view
+  const EASE_OUT    = 'cubic-bezier(.22,1,.36,1)';
+  const EASE_IN_OUT = 'cubic-bezier(.65,0,.35,1)';
+
+  const SCHEMA_VERSION = 1;
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const ms = v => reducedMotion ? 1 : v;
+  const wait = t => new Promise(r => setTimeout(r, t));
+  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+
+  // ===================== Storage =====================
+  // All persistence goes through this adapter. The desktop app saves to a JSON file
+  // (see src/main/store.js); opened as a plain file in a browser, it uses localStorage.
+  const desktop = window.plannerDesktop || null;
+  const storage = desktop ? {
+    load() { return desktop.load(); },
+    save(data) { desktop.save(data).catch(e => console.warn('[Planner] save failed', e)); },
+  } : {
+    key: 'planner-data-v1',
+    load() {
+      try { return JSON.parse(localStorage.getItem(this.key) || 'null'); }
+      catch (e) { console.warn('[Planner] load failed', e); return null; }
+    },
+    save(data) {
+      try { localStorage.setItem(this.key, JSON.stringify(data)); }
+      catch (e) { console.warn('[Planner] save failed', e); }
+    },
+  };
+
+  // ===================== Data model =====================
+  // Task fields due/reminder/subtasks are reserved for later features.
+  function normalizeTask(t) {
+    return {
+      ...t,
+      id: t.id || uid(),
+      title: String(t.title || ''),
+      done: !!t.done,
+      createdAt: t.createdAt || Date.now(),
+      completedAt: t.completedAt || null,
+      due: t.due ?? null,
+      reminder: t.reminder ?? null,
+      subtasks: Array.isArray(t.subtasks) ? t.subtasks : [],
+    };
+  }
+  function loadState() {
+    const s = storage.load() || {};
+    const lists = Array.isArray(s.lists) ? s.lists : [{ id: uid(), name: 'Tasks', tasks: [] }];
+    lists.forEach(l => { l.id = l.id || uid(); l.name = String(l.name || 'Untitled list'); l.tasks = (l.tasks || []).map(normalizeTask); });
+    const ui = s.ui || {};
+    return {
+      ...s,
+      version: s.version || SCHEMA_VERSION,
+      theme: s.theme || null,
+      lists,
+      activeListId: lists.some(l => l.id === s.activeListId) ? s.activeListId : (lists[0] ? lists[0].id : null),
+      ui: { ...ui, page: ui.page === 'done' ? 'done' : 'tasks' },
+    };
+  }
+
+  const state = loadState();
+  const save = () => storage.save(state);
+  const listById = id => state.lists.find(l => l.id === id);
+  function taskLoc(id) {
+    for (const list of state.lists) {
+      const task = list.tasks.find(t => t.id === id);
+      if (task) return { list, task };
+    }
+    return null;
+  }
+
+  // ===================== DOM =====================
+  const $ = id => document.getElementById(id);
+  const root = document.documentElement;
+  const shell = $('shell'), board = $('board'), doneWrap = $('doneWrap'), chips = $('chips');
+  const navItems = [...document.querySelectorAll('.nav-item[data-page]')], navPill = $('navPill');
+  const tabs = [...document.querySelectorAll('.tab')], tabIndicator = $('tabIndicator');
+  const menu = $('menu');
+  const ICON_PLUS = '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>';
+  const ICON_DOTS = '<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></svg>';
+
+  const fmtDone = ts => 'Completed ' + new Date(ts).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+  $('today').textContent = new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+
+  function taskEl(task) {
+    const li = document.createElement('li');
+    li.className = 'task' + (task.done ? ' is-done' : '');
+    li.dataset.id = task.id;
+    li.innerHTML =
+      `<button class="check" type="button" aria-label="${task.done ? 'Mark as not completed' : 'Mark as completed'}">` +
+        `<svg viewBox="0 0 24 24"><path d="M5.5 12.5l4 4 9-9.5"/></svg></button>` +
+      `<div class="body"><span class="title"></span>${task.done ? '<span class="meta"></span>' : ''}</div>` +
+      `<button class="del" type="button" aria-label="Delete task" title="Delete">` +
+        `<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>`;
+    li.querySelector('.title').textContent = task.title;
+    if (task.done) li.querySelector('.meta').textContent = fmtDone(task.completedAt);
+    return li;
+  }
+
+  function panelEl(list) {
+    const p = document.createElement('section');
+    p.className = 'panel';
+    p.dataset.list = list.id;
+    p.innerHTML =
+      `<header class="panel-head"><h2 class="panel-name"></h2>` +
+        `<button class="icon-btn sm more" type="button" aria-label="List options" aria-haspopup="menu" aria-expanded="false">${ICON_DOTS}</button></header>` +
+      `<div class="panel-body"><ul class="list"></ul></div>` +
+      `<form class="composer" autocomplete="off"><svg class="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>` +
+        `<input type="text" placeholder="Add a task" maxlength="300" aria-label="New task">` +
+        `<button class="send" type="submit" aria-label="Add task"><svg viewBox="0 0 24 24"><path d="M5 12h13M13 6l6 6-6 6"/></svg></button></form>`;
+    p.querySelector('.panel-name').textContent = list.name;
+    fillPanel(p, list);
+    return p;
+  }
+  const panelFor = id => board.querySelector(`.panel[data-list="${CSS.escape(id)}"]`);
+  const ulFor = id => { const p = panelFor(id); return p && p.querySelector('.list'); };
+  function fillPanel(panel, list) {
+    panel.querySelector('.list').replaceChildren(...list.tasks.filter(t => !t.done).map(taskEl));
+  }
+
+  function addTile() {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'add-panel';
+    b.id = 'addPanel';
+    b.setAttribute('aria-label', 'Add list');
+    b.innerHTML = ICON_PLUS;
+    return b;
+  }
+
+  // ===================== Rendering =====================
+  function renderBoard(stagger) {
+    const panels = state.lists.map(panelEl);
+    board.replaceChildren(...panels, addTile());
+    markCurrentPanel();
+    renderChips();
+    updateMeta(false);
+    if (!stagger || reducedMotion) return;
+    panels.forEach((p, i) => {
+      p.animate([{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }],
+        { duration: 420, delay: i * 50, easing: EASE_OUT, fill: 'backwards' });
+      [...p.querySelectorAll('.task')].forEach((li, j) => li.animate(
+        [{ opacity: 0, transform: 'translateY(6px)' }, { opacity: 1, transform: 'none' }],
+        { duration: 380, delay: i * 50 + Math.min(j, STAGGER_MAX_ROWS) * STAGGER_MS, easing: EASE_OUT, fill: 'backwards' }));
+    });
+  }
+
+  function renderChips() {
+    const items = state.lists.map(l => {
+      const c = document.createElement('button');
+      c.type = 'button';
+      c.className = 'chip' + (l.id === state.activeListId ? ' active' : '');
+      c.dataset.list = l.id;
+      c.textContent = l.name;
+      return c;
+    });
+    const add = document.createElement('button');
+    add.type = 'button';
+    add.className = 'chip add';
+    add.setAttribute('aria-label', 'New list');
+    add.innerHTML = ICON_PLUS;
+    chips.replaceChildren(...items, add);
+  }
+
+  function renderDone() {
+    const groups = state.lists
+      .map(l => ({ list: l, done: l.tasks.filter(t => t.done).sort((a, b) => b.completedAt - a.completedAt) }))
+      .filter(g => g.done.length)
+      .map(({ list, done }) => {
+        const g = document.createElement('section');
+        g.className = 'done-group';
+        g.dataset.list = list.id;
+        g.innerHTML = '<h3 class="name"></h3><ul class="list"></ul>';
+        g.querySelector('.name').textContent = list.name;
+        g.querySelector('.list').append(...done.map(taskEl));
+        return g;
+      });
+    doneWrap.replaceChildren(...groups);
+    updateMeta(false);
+    groups.forEach((g, i) => g.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }],
+      { duration: ms(380), delay: ms(i * 40), easing: EASE_OUT, fill: 'backwards' }));
+  }
+
+  function setCount(el, n, pop) {
+    if (!el || el.textContent === String(n)) return;
+    el.textContent = n;
+    if (pop && !reducedMotion) el.animate([{ transform: 'scale(1.35)' }, { transform: 'scale(1)' }], { duration: 380, easing: 'cubic-bezier(.34,1.56,.64,1)' });
+  }
+
+  function updateMeta(pop) {
+    let open = 0, done = 0;
+    state.lists.forEach(l => l.tasks.forEach(t => { if (t.done) done++; else open++; }));
+    setCount($('navTasksCount'), open, pop);
+    setCount($('navDoneCount'), done, pop);
+    setCount($('tabTasksCount'), open, pop);
+    setCount($('tabDoneCount'), done, pop);
+    $('doneEmpty').classList.toggle('show', doneWrap.children.length === 0);
+    board.querySelectorAll('.panel').forEach(p => p.classList.toggle('is-empty', p.querySelector('.list').children.length === 0));
+  }
+
+  // ===================== Animation helpers =====================
+  function animateIn(li) {
+    const cs = getComputedStyle(li);
+    const full = { height: li.offsetHeight + 'px', paddingTop: cs.paddingTop, paddingBottom: cs.paddingBottom, marginBottom: cs.marginBottom, opacity: 1, transform: 'none' };
+    li.style.overflow = 'hidden';
+    li.animate([{ height: '0px', paddingTop: '0px', paddingBottom: '0px', marginBottom: '0px', opacity: 0, transform: 'translateY(10px) scale(.97)' }, full],
+      { duration: ms(ENTER_MS), easing: EASE_OUT }).finished.then(() => { li.style.overflow = ''; }, () => {});
+  }
+  function collapse(el, { slide = false } = {}) {
+    const cs = getComputedStyle(el);
+    el.style.overflow = 'hidden';
+    return el.animate([
+      { height: el.offsetHeight + 'px', paddingTop: cs.paddingTop, paddingBottom: cs.paddingBottom, marginBottom: cs.marginBottom, opacity: 1, transform: 'none' },
+      { height: '0px', paddingTop: '0px', paddingBottom: '0px', marginBottom: '0px', opacity: 0, transform: slide ? 'translateX(-18px)' : 'scale(.97)' },
+    ], { duration: ms(COLLAPSE_MS), easing: EASE_IN_OUT, fill: 'forwards' }).finished.catch(() => {});
+  }
+  // FLIP: note where elements are, change the layout, then glide each one from old to new spot.
+  function flip(elements, mutate) {
+    const first = new Map(elements.map(el => [el, el.getBoundingClientRect()]));
+    elements.forEach(el => el.getAnimations().forEach(a => { if (a.id === 'flip') a.cancel(); }));
+    mutate();
+    elements.forEach(el => {
+      if (!el.isConnected) return;
+      const f = first.get(el), l = el.getBoundingClientRect();
+      const dx = f.left - l.left, dy = f.top - l.top;
+      if (!dx && !dy) return;
+      const a = el.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], { duration: ms(FLIP_MS), easing: EASE_OUT });
+      a.id = 'flip';
+    });
+  }
+
+  // ===================== Task actions =====================
+  function addTask(listId, title) {
+    const list = listById(listId);
+    if (!list) return;
+    const task = normalizeTask({ title });
+    list.tasks.push(task);
+    save();
+    const panel = panelFor(listId);
+    const li = taskEl(task);
+    panel.querySelector('.list').appendChild(li);
+    const body = panel.querySelector('.panel-body');
+    const bottom = body.scrollHeight - body.clientHeight;
+    animateIn(li);
+    body.scrollTo({ top: bottom, behavior: reducedMotion ? 'auto' : 'smooth' });
+    updateMeta(true);
+  }
+
+  async function toggleTask(li) {
+    if (li.classList.contains('leaving')) return;
+    const loc = taskLoc(li.dataset.id);
+    if (!loc) return;
+    const { list, task } = loc;
+    const completing = !task.done;
+    li.classList.add('leaving', completing ? 'checking' : 'unchecking');
+
+    // Commit data first so closing the window mid-animation can't lose the change.
+    task.done = completing;
+    task.completedAt = completing ? Date.now() : null;
+    if (!completing) list.tasks = list.tasks.filter(t => t !== task).concat(task); // restored tasks go to the end of their list
+    save();
+    updateMeta(true);
+
+    await wait(ms(completing ? CHECK_HOLD_MS : UNCHECK_HOLD_MS));
+    const group = li.closest('.done-group');
+    if (group && group.querySelectorAll('.task:not(.leaving)').length === 0) await collapse(group);
+    else await collapse(li);
+    (group && !group.querySelector('.task:not(.leaving)') ? group : li).remove();
+    if (!completing) {
+      const ul = ulFor(list.id);
+      if (ul) ul.append(taskEl(task));
+    }
+    updateMeta(false);
+  }
+
+  async function deleteTask(li) {
+    if (li.classList.contains('leaving')) return;
+    const loc = taskLoc(li.dataset.id);
+    if (!loc) return;
+    const { list, task } = loc;
+    const index = list.tasks.indexOf(task);
+    li.classList.add('leaving');
+    list.tasks.splice(index, 1);
+    save();
+    updateMeta(true);
+    const group = li.closest('.done-group');
+    const lastInGroup = group && !group.querySelector('.task:not(.leaving)');
+    await collapse(lastInGroup ? group : li, { slide: !lastInGroup });
+    (lastInGroup ? group : li).remove();
+    updateMeta(false);
+  }
+
+  // Inline editing for task titles and list names.
+  function editText(el, { onCommit, onDone }) {
+    const original = el.textContent;
+    el.classList.add('editing');
+    try { el.contentEditable = 'plaintext-only'; } catch (e) { el.contentEditable = 'true'; }
+    el.focus();
+    const range = document.createRange(); range.selectNodeContents(el);
+    const sel = getSelection(); sel.removeAllRanges(); sel.addRange(range);
+    const onKey = e => {
+      if (e.key === 'Enter') { e.preventDefault(); el.blur(); }
+      else if (e.key === 'Escape') { el.textContent = original; el.blur(); }
+    };
+    el.addEventListener('keydown', onKey);
+    el.addEventListener('blur', () => {
+      el.removeEventListener('keydown', onKey);
+      el.contentEditable = 'false';
+      el.classList.remove('editing');
+      el.scrollLeft = 0;
+      const text = el.textContent.replace(/\s+/g, ' ').trim();
+      if (!text) el.textContent = original;
+      else { el.textContent = text; if (text !== original) onCommit(text); }
+      if (onDone) onDone();
+    }, { once: true });
+  }
+
+  function startTaskEdit(li) {
+    if (li.classList.contains('leaving') || li.classList.contains('editing')) return;
+    li.classList.add('editing');
+    editText(li.querySelector('.title'), {
+      onCommit(text) { const loc = taskLoc(li.dataset.id); if (loc) { loc.task.title = text; save(); } },
+      onDone() { li.classList.remove('editing'); },
+    });
+  }
+
+  // ===================== List actions =====================
+  function addList() {
+    if (shell.dataset.page !== 'tasks') setPage('tasks');
+    const list = { id: uid(), name: 'New list', tasks: [] };
+    state.lists.push(list);
+    state.activeListId = list.id;
+    save();
+    const panel = panelEl(list);
+    const tile = $('addPanel');
+    flip([tile], () => board.insertBefore(panel, tile));
+    panel.animate([{ opacity: 0, transform: 'translateY(14px) scale(.96)' }, { opacity: 1, transform: 'none' }],
+      { duration: ms(PANEL_IN_MS), easing: EASE_OUT });
+    markCurrentPanel();
+    renderChips();
+    updateMeta(true);
+    if (!shell.classList.contains('narrow')) board.scrollTo({ left: board.scrollWidth, behavior: reducedMotion ? 'auto' : 'smooth' });
+    // Start naming it straight away. In the compact view the name lives in the chip row, so rename there.
+    if (shell.classList.contains('narrow')) renameListInChip(list.id);
+    else requestAnimationFrame(() => renameList(list.id));
+  }
+
+  function renameList(id) {
+    const panel = panelFor(id);
+    if (!panel) return;
+    editText(panel.querySelector('.panel-name'), { onCommit: text => commitListName(id, text) });
+  }
+  function renameListInChip(id) {
+    const chip = chips.querySelector(`.chip[data-list="${CSS.escape(id)}"]`);
+    if (!chip) return;
+    chip.scrollIntoView({ inline: 'nearest', behavior: 'smooth' });
+    editText(chip, { onCommit: text => commitListName(id, text) });
+  }
+  function commitListName(id, text) {
+    const list = listById(id);
+    if (!list) return;
+    list.name = text;
+    save();
+    const p = panelFor(id);
+    if (p) p.querySelector('.panel-name').textContent = text;
+    const c = chips.querySelector(`.chip[data-list="${CSS.escape(id)}"]`);
+    if (c) c.textContent = text;
+  }
+
+  async function deleteList(id) {
+    const index = state.lists.findIndex(l => l.id === id);
+    if (index < 0) return;
+    state.lists.splice(index, 1);
+    if (state.activeListId === id) {
+      const next = state.lists[Math.min(index, state.lists.length - 1)];
+      state.activeListId = next ? next.id : null;
+    }
+    save();
+
+    const panel = panelFor(id);
+    renderChips();
+    if (panel && !shell.classList.contains('narrow')) {
+      const w = panel.offsetWidth;
+      const gap = parseFloat(getComputedStyle(board).columnGap) || 0;
+      panel.style.overflow = 'hidden';
+      await panel.animate([
+        { opacity: 1, transform: 'none', width: w + 'px', marginRight: '0px' },
+        { opacity: 0, transform: 'scale(.94)', width: w + 'px', marginRight: '0px', offset: .45 },
+        { opacity: 0, transform: 'scale(.94)', width: '0px', marginRight: -gap + 'px' },
+      ], { duration: ms(PANEL_OUT_MS), easing: EASE_IN_OUT, fill: 'forwards' }).finished.catch(() => {});
+    }
+    if (panel) panel.remove();
+    markCurrentPanel(true);
+    updateMeta(true);
+  }
+
+  // ===================== Compact view: current list =====================
+  function markCurrentPanel(animate) {
+    let prevIndex = -1;
+    board.querySelectorAll('.panel').forEach((p, i) => {
+      if (p.classList.contains('current')) prevIndex = i;
+      p.classList.toggle('current', p.dataset.list === state.activeListId);
+    });
+    if (!animate || !shell.classList.contains('narrow')) return;
+    const cur = panelFor(state.activeListId);
+    if (!cur) return;
+    const newIndex = [...board.querySelectorAll('.panel')].indexOf(cur);
+    const dir = newIndex >= prevIndex ? 1 : -1;
+    cur.animate([{ opacity: 0, transform: `translateX(${24 * dir}px)` }, { opacity: 1, transform: 'none' }], { duration: ms(380), easing: EASE_OUT });
+  }
+  function setActiveList(id) {
+    if (state.activeListId === id) return;
+    state.activeListId = id;
+    save();
+    chips.querySelectorAll('.chip').forEach(c => c.classList.toggle('active', c.dataset.list === id));
+    const chip = chips.querySelector('.chip.active');
+    if (chip) chip.scrollIntoView({ inline: 'nearest', behavior: reducedMotion ? 'auto' : 'smooth' });
+    markCurrentPanel(true);
+  }
+
+  // ===================== Pages and navigation =====================
+  function setPage(name, { instant = false } = {}) {
+    if (instant) shell.classList.add('no-transition');
+    shell.dataset.page = name;
+    state.ui.page = name;
+    navItems.forEach(b => b.classList.toggle('active', b.dataset.page === name));
+    tabs.forEach(b => { const on = b.dataset.page === name; b.classList.toggle('active', on); b.setAttribute('aria-selected', on); });
+    $('pageTitle').textContent = name === 'done' ? 'Completed' : 'Tasks';
+    if (name === 'done') renderDone();
+    moveIndicators(instant);
+    updateMeta(false);
+    if (instant) { void shell.offsetWidth; shell.classList.remove('no-transition'); }
+  }
+  function moveIndicators(instant) {
+    const n = navItems.find(b => b.classList.contains('active'));
+    if (n) {
+      if (instant) navPill.classList.add('no-transition');
+      navPill.style.transform = `translateY(${n.offsetTop}px)`;
+      if (instant) { void navPill.offsetWidth; navPill.classList.remove('no-transition'); }
+    }
+    const t = tabs.find(b => b.classList.contains('active'));
+    if (t && t.offsetWidth) {
+      const inset = 12;
+      if (instant) tabIndicator.classList.add('no-transition');
+      tabIndicator.style.width = (t.offsetWidth - inset * 2) + 'px';
+      tabIndicator.style.transform = `translateX(${t.offsetLeft + inset}px)`;
+      if (instant) { void tabIndicator.offsetWidth; tabIndicator.classList.remove('no-transition'); }
+    }
+  }
+
+  const narrowMq = matchMedia(NARROW_QUERY);
+  function applyWidth() {
+    shell.classList.toggle('narrow', narrowMq.matches);
+    moveIndicators(true);
+  }
+  narrowMq.addEventListener('change', applyWidth);
+  addEventListener('resize', () => moveIndicators(true));
+
+  // ===================== Menu and toast =====================
+  let menuFor = null;
+  function openMenu(btn, listId) {
+    closeMenu();
+    menuFor = { listId, btn };
+    btn.setAttribute('aria-expanded', 'true');
+    const r = btn.getBoundingClientRect();
+    menu.style.left = Math.max(8, r.right - menu.offsetWidth) + 'px';
+    menu.style.top = (r.bottom + 6) + 'px';
+    menu.classList.add('open');
+  }
+  function closeMenu() {
+    if (!menuFor) return;
+    menuFor.btn.setAttribute('aria-expanded', 'false');
+    menuFor = null;
+    menu.classList.remove('open');
+  }
+  menu.addEventListener('click', e => {
+    const act = e.target.closest('button');
+    if (!act || !menuFor) return;
+    const id = menuFor.listId;
+    closeMenu();
+    if (act.dataset.act === 'rename') renameList(id);
+    else if (act.dataset.act === 'delete') deleteList(id);
+  });
+  addEventListener('pointerdown', e => { if (menuFor && !menu.contains(e.target) && !e.target.closest('.more')) closeMenu(); }, true);
+  addEventListener('keydown', e => { if (e.key === 'Escape') closeMenu(); });
+  board.addEventListener('scroll', closeMenu, { passive: true });
+
+
+  // ===================== Events =====================
+  navItems.forEach(b => b.addEventListener('click', () => { setPage(b.dataset.page); save(); }));
+  tabs.forEach(b => b.addEventListener('click', () => { setPage(b.dataset.page); save(); }));
+
+  chips.addEventListener('click', e => {
+    const c = e.target.closest('.chip');
+    if (!c || c.classList.contains('editing')) return;
+    if (c.classList.contains('add')) addList();
+    else setActiveList(c.dataset.list);
+  });
+  chips.addEventListener('dblclick', e => {
+    const c = e.target.closest('.chip:not(.add)');
+    if (c) renameListInChip(c.dataset.list);
+  });
+
+  board.addEventListener('submit', e => {
+    e.preventDefault();
+    const form = e.target.closest('.composer');
+    const input = form.querySelector('input');
+    const title = input.value.replace(/\s+/g, ' ').trim();
+    if (!title) return;
+    input.value = '';
+    form.classList.remove('has-text');
+    addTask(form.closest('.panel').dataset.list, title);
+  });
+  board.addEventListener('input', e => {
+    const form = e.target.closest('.composer');
+    if (form) form.classList.toggle('has-text', e.target.value.trim().length > 0);
+  });
+  board.addEventListener('click', e => {
+    if (e.target.closest('#addPanel')) { addList(); return; }
+    const more = e.target.closest('.more');
+    if (more) { menuFor && menuFor.btn === more ? closeMenu() : openMenu(more, more.closest('.panel').dataset.list); return; }
+    const li = e.target.closest('.task');
+    if (!li) return;
+    if (e.target.closest('.check')) toggleTask(li);
+    else if (e.target.closest('.del')) deleteTask(li);
+  });
+  board.addEventListener('dblclick', e => {
+    const name = e.target.closest('.panel-name');
+    if (name && !name.classList.contains('editing')) { renameList(name.closest('.panel').dataset.list); return; }
+    const li = e.target.closest('.task');
+    if (li && !e.target.closest('button')) startTaskEdit(li);
+  });
+  doneWrap.addEventListener('click', e => {
+    const li = e.target.closest('.task');
+    if (!li) return;
+    if (e.target.closest('.check')) toggleTask(li);
+    else if (e.target.closest('.del')) deleteTask(li);
+  });
+
+  // ---- Theme ----
+  $('themeBtn').addEventListener('click', () => {
+    const btn = $('themeBtn');
+    const next = root.dataset.theme === 'dark' ? 'light' : 'dark';
+    state.theme = next;
+    save();
+    const apply = () => { root.dataset.theme = next; };
+    if (!document.startViewTransition || reducedMotion) { apply(); return; }
+    const r = btn.getBoundingClientRect();
+    const x = r.left + r.width / 2, y = r.top + r.height / 2;
+    const radius = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+    document.startViewTransition(apply).ready.then(() => {
+      root.animate(
+        { clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${radius}px at ${x}px ${y}px)`] },
+        { duration: 600, easing: EASE_OUT, pseudoElement: '::view-transition-new(root)' });
+    });
+  });
+
+  // ===================== Drag & drop =====================
+  // A copy of the row (the "ghost") follows the pointer. The real row stays in the
+  // list as an invisible placeholder that moves between slots and lists, and the
+  // other rows glide out of its way. On release the ghost settles into the slot.
+  let drag = null;
+  let landing = false;
+
+  board.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || landing) return;
+    const li = e.target.closest('.task');
+    if (!li || e.target.closest('button') || li.classList.contains('leaving') || li.classList.contains('editing')) return;
+    drag = { li, pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY, started: false };
+  });
+  addEventListener('pointermove', e => {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    drag.x = e.clientX; drag.y = e.clientY;
+    if (!drag.started) {
+      if (Math.abs(e.clientY - drag.startY) < DRAG_THRESHOLD_PX && Math.abs(e.clientX - drag.startX) < DRAG_THRESHOLD_PX) return;
+      beginDrag();
+    }
+    e.preventDefault();
+    moveDrag();
+  });
+  addEventListener('pointerup', endDrag);
+  addEventListener('pointercancel', endDrag);
+
+  function beginDrag() {
+    const { li } = drag;
+    closeMenu();
+    const r = li.getBoundingClientRect();
+    const ghost = li.cloneNode(true);
+    ghost.classList.add('drag-ghost');
+    ghost.style.width = r.width + 'px';
+    ghost.style.height = r.height + 'px';
+    ghost.style.transform = `translate(${r.left}px, ${r.top}px)`;
+    document.body.appendChild(ghost);
+    drag.ghost = ghost;
+    drag.offX = drag.startX - r.left;
+    drag.offY = drag.startY - r.top;
+    drag.fromList = li.closest('.panel').dataset.list;
+    drag.started = true;
+    li.classList.add('placeholder');
+    document.body.classList.add('is-dragging');
+    drag.raf = requestAnimationFrame(autoScroll);
+  }
+
+  function panelAt(x) {
+    const panels = [...board.querySelectorAll('.panel')].filter(p => p.offsetParent);
+    if (shell.classList.contains('narrow')) return panelFor(state.activeListId);
+    let best = null, bestDist = Infinity;
+    for (const p of panels) {
+      const r = p.getBoundingClientRect();
+      const d = x < r.left ? r.left - x : x > r.right ? x - r.right : 0;
+      if (d < bestDist) { bestDist = d; best = p; }
+    }
+    return best;
+  }
+
+  function moveDrag() {
+    const { li, ghost, x, y } = drag;
+    ghost.style.transform = `translate(${x - drag.offX}px, ${y - drag.offY}px)`;
+
+    const panel = panelAt(x);
+    if (!panel) return;
+    board.querySelectorAll('.panel.drop-target').forEach(p => p !== panel && p.classList.remove('drop-target'));
+    panel.classList.add('drop-target');
+    const ul = panel.querySelector('.list');
+    const body = panel.querySelector('.panel-body');
+    // Use layout positions (not on-screen ones) so rows mid-glide don't cause flicker.
+    const yInBody = y - body.getBoundingClientRect().top + body.scrollTop;
+    const items = [...ul.children].filter(el => el !== li && !el.classList.contains('leaving'));
+    const before = items.find(el => yInBody < el.offsetTop + el.offsetHeight / 2) || null;
+    if (li.parentNode === ul && (li.nextElementSibling === before || (!before && !li.nextElementSibling))) return;
+
+    const oldPanel = li.closest('.panel');
+    const affected = [...new Set([oldPanel, panel])].flatMap(p => [...p.querySelectorAll('.task'), p.querySelector('.composer')]);
+    flip(affected, () => {
+      ul.insertBefore(li, before);
+      [oldPanel, panel].forEach(p => p.classList.toggle('is-empty', p.querySelector('.list').children.length === 0));
+    });
+  }
+
+  function autoScroll() {
+    if (!drag || !drag.started) return;
+    const { x, y } = drag;
+    const edge = (pos, lo, hi) => {
+      if (pos < lo + AUTOSCROLL_EDGE_PX) return -AUTOSCROLL_MAX_PX * clamp(1 - (pos - lo) / AUTOSCROLL_EDGE_PX, 0, 1);
+      if (pos > hi - AUTOSCROLL_EDGE_PX) return AUTOSCROLL_MAX_PX * clamp(1 - (hi - pos) / AUTOSCROLL_EDGE_PX, 0, 1);
+      return 0;
+    };
+    let moved = false;
+    if (!shell.classList.contains('narrow')) {
+      const br = board.getBoundingClientRect();
+      const vx = edge(x, br.left, br.right);
+      if (vx) { const b = board.scrollLeft; board.scrollLeft += vx; moved = moved || board.scrollLeft !== b; }
+    }
+    const panel = drag.li.closest('.panel');
+    const body = panel && panel.querySelector('.panel-body');
+    if (body) {
+      const r = body.getBoundingClientRect();
+      if (x >= r.left && x <= r.right) {
+        const vy = edge(y, r.top, r.bottom);
+        if (vy) { const b = body.scrollTop; body.scrollTop += vy; moved = moved || body.scrollTop !== b; }
+      }
+    }
+    if (moved) moveDrag();
+    drag.raf = requestAnimationFrame(autoScroll);
+  }
+
+  async function endDrag(e) {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    const d = drag;
+    drag = null;
+    if (!d.started) return;
+    cancelAnimationFrame(d.raf);
+    landing = true;
+    document.body.classList.remove('is-dragging');
+    board.querySelectorAll('.panel.drop-target').forEach(p => p.classList.remove('drop-target'));
+    const affectedLists = new Set([d.fromList, d.li.closest('.panel').dataset.list]);
+
+    const r = d.li.getBoundingClientRect();
+    d.ghost.classList.add('landing');
+    await d.ghost.animate([{ transform: d.ghost.style.transform }, { transform: `translate(${r.left}px, ${r.top}px)` }],
+      { duration: ms(DROP_MS), easing: EASE_OUT, fill: 'forwards' }).finished.catch(() => {});
+    d.li.classList.remove('placeholder');
+    d.ghost.remove();
+    syncOrder(affectedLists);
+    updateMeta(true);
+    landing = false;
+  }
+
+  // After a drop, rebuild each affected list's order from what's on screen.
+  function syncOrder(listIds) {
+    const all = new Map();
+    state.lists.forEach(l => l.tasks.forEach(t => all.set(t.id, t)));
+    listIds.forEach(id => {
+      const list = listById(id), ul = ulFor(id);
+      if (!list || !ul) return;
+      const open = [...ul.querySelectorAll('.task')].map(li => all.get(li.dataset.id)).filter(t => t && !t.done);
+      list.tasks = open.concat(list.tasks.filter(t => t.done));
+    });
+    save();
+  }
+
+  // ===================== Desktop: version and updates =====================
+  if (desktop) {
+    const bar = $('updateBar'), text = $('updateText'), btn = $('updateBtn');
+    desktop.onUpdateStatus(s => {
+      if (s.status !== 'ready') return;
+      bar.classList.add('show');
+    });
+    btn.addEventListener('click', () => { btn.disabled = true; desktop.installUpdate(); });
+  }
+
+  // ===================== Boot =====================
+  applyWidth();
+  renderBoard(true);
+  setPage(state.ui.page, { instant: true });
+  if (document.fonts) document.fonts.ready.then(() => moveIndicators(true));
+  window.__planner = { state }; // handy for debugging in DevTools
+})();

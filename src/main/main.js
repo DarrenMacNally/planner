@@ -1,6 +1,7 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain, shell, nativeTheme } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, nativeTheme, screen } = require('electron');
+const fs = require('fs');
 const path = require('path');
 const log = require('electron-log/main');
 const { Store } = require('./store');
@@ -25,16 +26,36 @@ if (!app.requestSingleInstanceLock()) {
     win.focus();
   });
 
+  // Remember the window's size and position between launches.
+  const boundsFile = () => path.join(app.getPath('userData'), 'window-state.json');
+  function loadBounds() {
+    try {
+      const b = JSON.parse(fs.readFileSync(boundsFile(), 'utf8'));
+      // Only reuse a position that is still on a connected screen.
+      const visible = screen.getAllDisplays().some(d => {
+        const a = d.workArea;
+        return b.x < a.x + a.width - 80 && b.x + b.width > a.x + 80 && b.y >= a.y - 20 && b.y < a.y + a.height - 80;
+      });
+      return visible ? b : { width: b.width, height: b.height };
+    } catch (e) { return { width: 1180, height: 780 }; }
+  }
+  function saveBounds() {
+    if (!win || win.isDestroyed()) return;
+    try { fs.writeFileSync(boundsFile(), JSON.stringify({ ...win.getNormalBounds(), maximized: win.isMaximized() })); } catch (e) { /* not important */ }
+  }
+
   function createWindow() {
     const dark = store.data.theme ? store.data.theme === 'dark' : nativeTheme.shouldUseDarkColors;
+    const bounds = loadBounds();
     win = new BrowserWindow({
-      width: 460,
-      height: 820,
+      width: 1180,
+      height: 780,
+      ...bounds,
       minWidth: 340,
       minHeight: 480,
       title: 'Planner',
       show: false,
-      backgroundColor: dark ? '#12151c' : '#f6f7fa',
+      backgroundColor: dark ? '#0b0d12' : '#eef0f4',
       autoHideMenuBar: true,
       icon: path.join(__dirname, '..', 'renderer', 'icon.png'),
       webPreferences: {
@@ -45,7 +66,8 @@ if (!app.requestSingleInstanceLock()) {
       },
     });
     win.setMenuBarVisibility(false);
-    win.once('ready-to-show', () => win.show());
+    win.once('ready-to-show', () => { if (bounds.maximized) win.maximize(); win.show(); });
+    win.on('close', saveBounds);
     // Links open in the normal browser, never inside the app.
     win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
     win.webContents.on('will-navigate', e => e.preventDefault());
