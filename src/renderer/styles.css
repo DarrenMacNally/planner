@@ -104,7 +104,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
   pointer-events: none; opacity: 0; transform: translate(-4px, -50%) scale(.96); transform-origin: left center;
   transition: opacity .15s, transform .3s var(--ease-out);
 }
-.nav-item:hover .tip { opacity: 1; transform: translate(0, -50%); transition-delay: .25s; }
+.nav-item:hover .tip { opacity: 1; transform: translate(0, -50%); transition-delay: 2s; } /* label only after a 2s hover */
 
 /* ================= Main ================= */
 .main { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; }
