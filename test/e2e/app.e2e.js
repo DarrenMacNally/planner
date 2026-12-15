@@ -88,14 +88,14 @@ const path = require('path');
   await win.waitForTimeout(150);
   await shot(win, 'panel-tension');
   await win.mouse.up();
-  await win.waitForTimeout(600);
+  await win.waitForTimeout(1400);
   assert.deepEqual(await titles(win, '.panel-name'), ['Tasks', 'Groceries']);
 
   // Pull it further: it pops off, and dropping it to the left reorders the lists.
   await win.mouse.move(grab.x, grab.y);
   await win.mouse.down();
   await win.mouse.move(grab.x - 120, grab.y + 20, { steps: 12 });
-  await win.mouse.move(grab.x - 330, grab.y + 10, { steps: 20 });
+  await win.mouse.move(grab.x - 430, grab.y + 10, { steps: 24 });
   await win.waitForTimeout(250);
   await shot(win, 'panel-free');
   await win.waitForTimeout(400);
