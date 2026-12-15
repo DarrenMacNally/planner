@@ -1,0 +1,61 @@
+{
+  "name": "planner",
+  "productName": "Planner",
+  "version": "0.2.0",
+  "description": "A to-do list and planner for your desktop.",
+  "author": "Darren MacNally",
+  "license": "UNLICENSED",
+  "private": true,
+  "main": "src/main/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.js",
+    "dist": "electron-builder --win",
+    "release": "electron-builder --win --publish always",
+    "e2e": "node test/e2e/app.e2e.js"
+  },
+  "build": {
+    "appId": "com.darrenmacnally.planner",
+    "productName": "Planner",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.png"
+    },
+    "mac": {
+      "target": "dmg",
+      "icon": "build/icon.png",
+      "category": "public.app-category.productivity"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "deleteAppDataOnUninstall": false,
+      "shortcutName": "Planner"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "DarrenMacNally",
+        "repo": "planner",
+        "releaseType": "release"
+      }
+    ]
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "playwright": "^1.63.0"
+  },
+  "dependencies": {
+    "electron-log": "^5.4.4",
+    "electron-updater": "^6.8.11"
+  }
+}

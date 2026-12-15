@@ -1,0 +1,13 @@
+'use strict';
+
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('plannerDesktop', {
+  load: () => ipcRenderer.sendSync('planner:load'),
+  save: data => ipcRenderer.invoke('planner:save', data),
+  info: () => ipcRenderer.invoke('planner:info'),
+  openDataFolder: () => ipcRenderer.invoke('planner:open-data-folder'),
+  checkForUpdates: () => ipcRenderer.invoke('planner:check-updates'),
+  installUpdate: () => ipcRenderer.invoke('planner:install-update'),
+  onUpdateStatus: fn => ipcRenderer.on('planner:update-status', (_e, s) => fn(s)),
+});
