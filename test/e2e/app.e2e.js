@@ -59,7 +59,7 @@ const path = require('path');
   await win.waitForTimeout(350);
   await shot(win, 'dragging');
   await win.mouse.up();
-  await win.waitForTimeout(600);
+  await win.waitForTimeout(1500);
   assert.deepEqual(await titles(win, '.panel[data-list="L1"] .title'), ['Renew car insurance']);
   assert.deepEqual(await groceries.locator('.title').allTextContents(), ['Oat milk', 'Book dentist', 'Bread']);
   await shot(win, 'wide-light');
@@ -103,6 +103,16 @@ const path = require('path');
   await win.waitForTimeout(1500);
   assert.deepEqual(await titles(win, '.panel-name'), ['Groceries', 'Tasks']);
 
+  // Ctrl+Z puts the lists back, then sends the dragged task home.
+  await win.click('#pageTitle');
+  await win.keyboard.press('Control+z');
+  await win.waitForTimeout(700);
+  assert.deepEqual(await titles(win, '.panel-name'), ['Tasks', 'Groceries']);
+  await win.keyboard.press('Control+z');
+  await win.waitForTimeout(800);
+  assert.deepEqual(await titles(win, '.panel[data-list="L1"] .title'), ['Book dentist', 'Renew car insurance']);
+  assert.deepEqual(await groceries.locator('.title').allTextContents(), ['Bread']);
+
   // Settings: checking for updates in a dev build reports it couldn't check.
   await win.click('.nav-item[data-page="settings"]');
   await win.waitForTimeout(160);
@@ -129,15 +139,16 @@ const path = require('path');
 
   const saved = JSON.parse(fs.readFileSync(path.join(dir, 'planner-data.json'), 'utf8'));
   assert.equal(saved.theme, 'dark');
-  assert.deepEqual(saved.lists.map(l => l.name), ['Groceries', 'Tasks']);
-  assert.deepEqual(saved.lists[0].tasks.filter(t => !t.done).map(t => t.title), ['Book dentist', 'Bread']);
-  assert.deepEqual(saved.lists[0].tasks.filter(t => t.done).map(t => t.title), ['Oat milk']);
+  assert.deepEqual(saved.lists.map(l => l.name), ['Tasks', 'Groceries']);
+  assert.deepEqual(saved.lists[0].tasks.filter(t => !t.done).map(t => t.title), ['Book dentist', 'Renew car insurance']);
+  assert.deepEqual(saved.lists[1].tasks.filter(t => !t.done).map(t => t.title), ['Bread']);
+  assert.deepEqual(saved.lists[1].tasks.filter(t => t.done).map(t => t.title), ['Oat milk']);
 
   // Reopen: everything is still there, including the narrow size.
   app = await launch();
   win = await app.firstWindow();
   await win.waitForSelector('.panel.current .task');
-  assert.deepEqual(await titles(win, '.panel.current .title'), ['Book dentist', 'Bread']);
+  assert.deepEqual(await titles(win, '.panel.current .title'), ['Bread']);
   await app.close();
   console.log('e2e ok:', dir);
 })().catch(e => { console.error(e); process.exit(1); });

@@ -7,7 +7,6 @@
   const COLLAPSE_MS        = 320;  // row height collapse when a task leaves a list
   const ENTER_MS           = 340;  // row grow-in when a task is added
   const FLIP_MS            = 260;  // rows sliding out of the way while dragging
-  const DROP_MS            = 280;  // dragged row settling into its slot
   const PANEL_IN_MS        = 420;  // a new list panel appearing
   const PANEL_OUT_MS       = 380;  // a deleted list panel closing up
   const DRAG_THRESHOLD_PX  = 5;    // movement before a press becomes a drag, so plain clicks still work
@@ -17,6 +16,8 @@
   const STAGGER_MAX_ROWS   = 14;   // rows after this appear together, so long lists don't crawl in
   const NARROW_QUERY       = '(max-width: 760px)'; // below this width, show the compact one-list view
   const PANEL_TEAR_PX      = 150;  // how far you pull a list before it pops off the board
+  const TASK_TEAR_PX       = 110;  // same for a task
+  const UNDO_LIMIT         = 50;   // how many moves Ctrl+Z remembers
   const PANEL_BODY_GIVE    = .07;  // how much the whole list moves while you pull (0 = stuck, 1 = follows)
   const PANEL_STRETCH      = .35;  // how far the grabbed spot stretches toward the pointer
   const PANEL_SHIFT_MS     = 460;  // other lists gliding out of the way
@@ -626,168 +627,31 @@
     });
   });
 
-  // ===================== Drag & drop =====================
-  // A copy of the row (the "ghost") follows the pointer. The real row stays in the
-  // list as an invisible placeholder that moves between slots and lists, and the
-  // other rows glide out of its way. On release the ghost settles into the slot.
-  let drag = null;
-  let landing = false;
-
-  board.addEventListener('pointerdown', e => {
-    if (e.button !== 0 || landing) return;
-    const li = e.target.closest('.task');
-    if (!li || e.target.closest('button') || li.classList.contains('leaving') || li.classList.contains('editing')) return;
-    drag = { li, pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, x: e.clientX, y: e.clientY, started: false };
-  });
-  addEventListener('pointermove', e => {
-    if (!drag || e.pointerId !== drag.pointerId) return;
-    drag.x = e.clientX; drag.y = e.clientY;
-    if (!drag.started) {
-      if (Math.abs(e.clientY - drag.startY) < DRAG_THRESHOLD_PX && Math.abs(e.clientX - drag.startX) < DRAG_THRESHOLD_PX) return;
-      beginDrag();
-    }
-    e.preventDefault();
-    moveDrag();
-  });
-  addEventListener('pointerup', endDrag);
-  addEventListener('pointercancel', endDrag);
-
-  function beginDrag() {
-    const { li } = drag;
-    closeMenu();
-    const r = li.getBoundingClientRect();
-    const ghost = li.cloneNode(true);
-    ghost.classList.add('drag-ghost');
-    ghost.style.width = r.width + 'px';
-    ghost.style.height = r.height + 'px';
-    ghost.style.transform = `translate(${r.left}px, ${r.top}px)`;
-    document.body.appendChild(ghost);
-    drag.ghost = ghost;
-    drag.offX = drag.startX - r.left;
-    drag.offY = drag.startY - r.top;
-    drag.fromList = li.closest('.panel').dataset.list;
-    drag.started = true;
-    li.classList.add('placeholder');
-    document.body.classList.add('is-dragging');
-    drag.raf = requestAnimationFrame(autoScroll);
-  }
-
-  function panelAt(x) {
-    const panels = [...board.querySelectorAll('.panel')].filter(p => p.offsetParent);
-    if (shell.classList.contains('narrow')) return panelFor(state.activeListId);
-    let best = null, bestDist = Infinity;
-    for (const p of panels) {
-      const r = p.getBoundingClientRect();
-      const d = x < r.left ? r.left - x : x > r.right ? x - r.right : 0;
-      if (d < bestDist) { bestDist = d; best = p; }
-    }
-    return best;
-  }
-
-  function moveDrag() {
-    const { li, ghost, x, y } = drag;
-    ghost.style.transform = `translate(${x - drag.offX}px, ${y - drag.offY}px)`;
-
-    const panel = panelAt(x);
-    if (!panel) return;
-    board.querySelectorAll('.panel.drop-target').forEach(p => p !== panel && p.classList.remove('drop-target'));
-    panel.classList.add('drop-target');
-    const ul = panel.querySelector('.list');
-    const body = panel.querySelector('.panel-body');
-    // Use layout positions (not on-screen ones) so rows mid-glide don't cause flicker.
-    const yInBody = y - body.getBoundingClientRect().top + body.scrollTop;
-    const items = [...ul.children].filter(el => el !== li && !el.classList.contains('leaving'));
-    const before = items.find(el => yInBody < el.offsetTop + el.offsetHeight / 2) || null;
-    if (li.parentNode === ul && (li.nextElementSibling === before || (!before && !li.nextElementSibling))) return;
-
-    const oldPanel = li.closest('.panel');
-    const affected = [...new Set([oldPanel, panel])].flatMap(p => [...p.querySelectorAll('.task'), p.querySelector('.composer')]);
-    flip(affected, () => {
-      ul.insertBefore(li, before);
-      [oldPanel, panel].forEach(p => p.classList.toggle('is-empty', p.querySelector('.list').children.length === 0));
-    });
-  }
-
-  function autoScroll() {
-    if (!drag || !drag.started) return;
-    const { x, y } = drag;
-    const edge = (pos, lo, hi) => {
-      if (pos < lo + AUTOSCROLL_EDGE_PX) return -AUTOSCROLL_MAX_PX * clamp(1 - (pos - lo) / AUTOSCROLL_EDGE_PX, 0, 1);
-      if (pos > hi - AUTOSCROLL_EDGE_PX) return AUTOSCROLL_MAX_PX * clamp(1 - (hi - pos) / AUTOSCROLL_EDGE_PX, 0, 1);
-      return 0;
-    };
-    let moved = false;
-    if (!shell.classList.contains('narrow')) {
-      const br = board.getBoundingClientRect();
-      const vx = edge(x, br.left, br.right);
-      if (vx) { const b = board.scrollLeft; board.scrollLeft += vx; moved = moved || board.scrollLeft !== b; }
-    }
-    const panel = drag.li.closest('.panel');
-    const body = panel && panel.querySelector('.panel-body');
-    if (body) {
-      const r = body.getBoundingClientRect();
-      if (x >= r.left && x <= r.right) {
-        const vy = edge(y, r.top, r.bottom);
-        if (vy) { const b = body.scrollTop; body.scrollTop += vy; moved = moved || body.scrollTop !== b; }
-      }
-    }
-    if (moved) moveDrag();
-    drag.raf = requestAnimationFrame(autoScroll);
-  }
-
-  async function endDrag(e) {
-    if (!drag || e.pointerId !== drag.pointerId) return;
-    const d = drag;
-    drag = null;
-    if (!d.started) return;
-    cancelAnimationFrame(d.raf);
-    landing = true;
-    document.body.classList.remove('is-dragging');
-    board.querySelectorAll('.panel.drop-target').forEach(p => p.classList.remove('drop-target'));
-    const affectedLists = new Set([d.fromList, d.li.closest('.panel').dataset.list]);
-
-    const r = d.li.getBoundingClientRect();
-    d.ghost.classList.add('landing');
-    await d.ghost.animate([{ transform: d.ghost.style.transform }, { transform: `translate(${r.left}px, ${r.top}px)` }],
-      { duration: ms(DROP_MS), easing: EASE_OUT, fill: 'forwards' }).finished.catch(() => {});
-    d.li.classList.remove('placeholder');
-    d.ghost.remove();
-    syncOrder(affectedLists);
-    updateMeta();
-    landing = false;
-  }
-
-  // After a drop, rebuild each affected list's order from what's on screen.
-  function syncOrder(listIds) {
-    const all = new Map();
-    state.lists.forEach(l => l.tasks.forEach(t => all.set(t.id, t)));
-    listIds.forEach(id => {
-      const list = listById(id), ul = ulFor(id);
-      if (!list || !ul) return;
-      const open = [...ul.querySelectorAll('.task')].map(li => all.get(li.dataset.id)).filter(t => t && !t.done);
-      list.tasks = open.concat(list.tasks.filter(t => t.done));
-    });
-    save();
-  }
-
-  // ===================== Dragging a whole list =====================
-  // Press on a list's empty space and pull. A copy of the list (drawn above everything)
-  // warps from the point you grabbed, like cloth stuck to a wall: that spot stretches
-  // toward the pointer while the rest barely moves. Pull far enough and it pops free
-  // and follows the pointer; other lists glide aside. Let go and it settles into the
-  // gap. Let go before it pops and it springs back.
-  let pdrag = null;
+  // ===================== Drag & drop (lists and tasks) =====================
+  // Lists and tasks are dragged the same way. Press and pull: a copy (drawn above
+  // everything) warps from the point you grabbed, like cloth stuck to a wall, while the
+  // rest barely moves. Pull far enough and it pops free and follows the pointer; the
+  // others glide aside with a little bounce. Let go and it springs into its slot, its
+  // shadow fading as it arrives, and jiggles on impact. Let go before it pops and it
+  // springs back home. Ctrl+Z undoes the last move.
+  let pdrag = null;       // the drag in progress
+  let settling = null;    // a released item springing into its slot
+  let landing = false;    // true while something is settling (blocks new drags)
   const NOT_PANEL_GRAB = '.task, .panel-name, .more, .composer, button, input';
   const warpMap = $('warpMap'), warpDisp = $('warpDisp'), warpFilter = $('warp');
+  const KIND = {
+    panel: { tear: PANEL_TEAR_PX, radius: 110, placeholder: 'panel-placeholder' },
+    task:  { tear: TASK_TEAR_PX,  radius: 60,  placeholder: 'placeholder' },
+  };
 
   // Displacement field: a soft round "bump" centred near the grab point. Each pixel
   // inside it is drawn from a spot shifted back along the pull, so that area stretches.
-  function setWarp(el, gx, gy, wx, wy) {
+  function setWarp(el, gx, gy, wx, wy, baseRadius) {
     const mag = Math.hypot(wx, wy);
     if (mag < .4) { el.style.filter = ''; return; }
     const W = el.offsetWidth, H = el.offsetHeight;
     const S = Math.max(40, mag * 2.6);                   // displacement scale for 8-bit precision
-    const R = 110 + mag * 1.7;                           // wider than the pull, so the cloth never folds
+    const R = baseRadius + mag * 1.7;                    // wider than the pull, so the cloth never folds
     const cx = gx + wx * .55 + W, cy = gy + wy * .55 + H; // in the map's coordinates (map starts at -W,-H)
     const c = v => Math.round(clamp(.5 + v, 0, 1) * 255);
     const k = 1.25 / S;
@@ -807,55 +671,66 @@
   }
 
   board.addEventListener('pointerdown', e => {
-    if (e.button !== 0 || landing || pdrag || panelReturn || shell.classList.contains('narrow')) return;
-    if (e.target.closest(NOT_PANEL_GRAB)) return;
-    const panel = e.target.closest('.panel');
-    if (!panel) return;
-    e.preventDefault();
-    pdrag = { panel, pointerId: e.pointerId, sx: e.clientX, sy: e.clientY, x: e.clientX, y: e.clientY, phase: 'press' };
+    if (e.button !== 0 || landing || pdrag || settling) return;
+    const li = e.target.closest('.task');
+    if (li) {
+      if (e.target.closest('button') || li.classList.contains('leaving') || li.classList.contains('editing')) return;
+      pdrag = { kind: 'task', el: li };
+    } else {
+      if (shell.classList.contains('narrow') || e.target.closest(NOT_PANEL_GRAB)) return;
+      const panel = e.target.closest('.panel');
+      if (!panel) return;
+      e.preventDefault();
+      pdrag = { kind: 'panel', el: panel };
+    }
+    Object.assign(pdrag, { pointerId: e.pointerId, sx: e.clientX, sy: e.clientY, x: e.clientX, y: e.clientY, phase: 'press' });
   });
   addEventListener('pointermove', e => {
     if (!pdrag || e.pointerId !== pdrag.pointerId) return;
     pdrag.x = e.clientX; pdrag.y = e.clientY;
-    if (pdrag.phase === 'press' && Math.hypot(pdrag.x - pdrag.sx, pdrag.y - pdrag.sy) > DRAG_THRESHOLD_PX) liftPanel();
+    if (pdrag.phase === 'press' && Math.hypot(pdrag.x - pdrag.sx, pdrag.y - pdrag.sy) > DRAG_THRESHOLD_PX) lift();
+    if (pdrag.phase !== 'press') e.preventDefault();
   });
-  addEventListener('pointerup', endPanelDrag);
-  addEventListener('pointercancel', endPanelDrag);
+  addEventListener('pointerup', release);
+  addEventListener('pointercancel', release);
 
-  function liftPanel() {
+  function lift() {
     const d = pdrag;
     closeMenu();
-    const r = d.panel.getBoundingClientRect();
-    const ghost = d.panel.cloneNode(true);
+    const r = d.el.getBoundingClientRect();
+    const ghost = d.el.cloneNode(true);
     ghost.classList.add('panel-ghost');
     ghost.style.width = r.width + 'px';
     ghost.style.height = r.height + 'px';
+    ghost.style.transform = `translate(${r.left}px, ${r.top}px)`;
     document.body.appendChild(ghost);
-    d.panel.classList.add('panel-placeholder');
+    d.el.classList.add(KIND[d.kind].placeholder);
     document.body.classList.add('is-dragging');
     Object.assign(d, {
       phase: 'tension', ghost, w: r.width, h: r.height, ox: r.left, oy: r.top,
-      gx: d.sx - r.left, gy: d.sy - r.top,   // grab point inside the list
-      px: r.left, py: r.top, vx: 0,          // list position
+      gx: d.sx - r.left, gy: d.sy - r.top,   // grab point inside the item
+      px: r.left, py: r.top, vx: 0,          // position
       wx: 0, wy: 0, wvx: 0, wvy: 0,          // warp (stretch at the grab point) and its velocity
+      before: d.kind === 'panel' ? listOrder() : taskOrder(),
     });
-    d.raf = requestAnimationFrame(panelFrame);
+    d.raf = requestAnimationFrame(frame);
   }
 
-  function panelFrame() {
-    const d = pdrag || panelReturn;
+  function frame() {
+    const d = pdrag || settling;
     if (!d) return;
     const dt = 1 / 60;
+    const tear = KIND[d.kind].tear;
     if (d.phase === 'tension') {
       const dx = d.x - d.sx, dy = d.y - d.sy, dist = Math.hypot(dx, dy);
-      if (dist >= PANEL_TEAR_PX) {
+      if (dist >= tear) {
         d.phase = 'free';
-        // Pop: the stretched spot snaps back with a wobble as the list comes free.
+        // Pop: the stretched spot snaps back with a wobble as it comes free.
         d.ghost.animate([{ scale: '1' }, { scale: '1.045 1.035', offset: .4 }, { scale: '1.02' }],
           { duration: ms(380), easing: 'cubic-bezier(.33,.9,.45,1)', fill: 'forwards' });
       } else {
         // Resistance: the body barely moves; the grabbed spot stretches, less and less.
-        const t = dist / PANEL_TEAR_PX;
+        const t = dist / tear;
         const body = PANEL_BODY_GIVE * (1 - t * .3);
         const stretch = PANEL_STRETCH * (1 - t * .25);
         const tx = d.ox + dx * body, ty = d.oy + dy * body;
@@ -869,8 +744,8 @@
       d.vx = d.vx * .7 + (nx - d.px) * .3;
       d.px = nx; d.py = ny;
       springWarp(d, dt);
-      autoScrollBoard(d.x);
-      shiftPanels(d);
+      autoScroll(d);
+      if (d.kind === 'panel') shiftPanels(d); else shiftTask(d);
     }
     if (d.phase === 'return') {
       // Spring into the slot (home, or the new gap): soft, slightly bouncy, warp relaxing with it.
@@ -887,59 +762,96 @@
         jiggle(d.ghost, Math.abs(d.pvx) >= Math.abs(d.pvy) ? 'x' : 'y');
       }
       if (dist < .3 && Math.hypot(d.pvx, d.pvy) < 4 && Math.hypot(d.wx, d.wy) < .4 && !d.ghost.getAnimations().length) {
-        d.panel.classList.remove('panel-placeholder');
+        d.el.classList.remove(KIND[d.kind].placeholder);
         d.ghost.remove();
-        panelReturn = null;
-        if (d.dropped) {
-          const order = [...board.querySelectorAll('.panel')].map(p => p.dataset.list);
-          state.lists.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
-          save();
-          renderChips();
-          landing = false;
-        }
+        settling = null;
+        if (d.dropped) commitMove(d);
         return;
       }
     } else {
-      d.ghost.style.setProperty('--lift-o', d.phase === 'tension' ? clamp(Math.hypot(d.x - d.sx, d.y - d.sy) / PANEL_TEAR_PX, 0, 1).toFixed(3) : '1');
+      d.ghost.style.setProperty('--lift-o', d.phase === 'tension' ? clamp(Math.hypot(d.x - d.sx, d.y - d.sy) / tear, 0, 1).toFixed(3) : '1');
     }
     d.ghost.style.transform = `translate(${d.px}px, ${d.py}px) rotate(${clamp(d.vx * .25, -2.5, 2.5)}deg)`;
-    setWarp(d.ghost, d.gx, d.gy, d.wx, d.wy);
-    d.raf = requestAnimationFrame(panelFrame);
+    setWarp(d.ghost, d.gx, d.gy, d.wx, d.wy, KIND[d.kind].radius);
+    d.raf = requestAnimationFrame(frame);
   }
   function springWarp(d, dt) {
     d.wvx += (-d.wx * 320 - d.wvx * 9) * dt; d.wvy += (-d.wy * 320 - d.wvy * 9) * dt;
     d.wx += d.wvx * dt; d.wy += d.wvy * dt;
   }
-  function autoScrollBoard(x) {
-    const br = board.getBoundingClientRect();
-    if (x < br.left + AUTOSCROLL_EDGE_PX) board.scrollLeft -= AUTOSCROLL_MAX_PX * clamp(1 - (x - br.left) / AUTOSCROLL_EDGE_PX, 0, 1);
-    else if (x > br.right - AUTOSCROLL_EDGE_PX) board.scrollLeft += AUTOSCROLL_MAX_PX * clamp(1 - (br.right - x) / AUTOSCROLL_EDGE_PX, 0, 1);
-  }
-  // The slot follows the pointer: once it's past the middle of another list, that list
-  // slides over (with a little bounce). Layout positions are used so gliding lists don't flicker.
-  function shiftPanels(d) {
-    const br = board.getBoundingClientRect();
-    const x = d.x - br.left + board.scrollLeft;
-    const others = [...board.querySelectorAll('.panel')].filter(p => p !== d.panel);
-    const before = others.find(p => x < p.offsetLeft - board.offsetLeft + p.offsetWidth / 2) || $('addPanel');
-    if (d.panel.nextElementSibling !== before) {
-      const moved = flip([...board.querySelectorAll('.panel, .add-panel')].filter(p => p !== d.panel),
-        () => board.insertBefore(d.panel, before), PANEL_SHIFT_MS, 'cubic-bezier(.34,1.3,.6,1)');
-      // Each list that slid over jiggles as it lands.
-      moved.forEach(el => setTimeout(() => el.isConnected && jiggle(el, 'x'), ms(PANEL_SHIFT_MS * .45)));
+
+  function autoScroll(d) {
+    const edge = (pos, lo, hi) => {
+      if (pos < lo + AUTOSCROLL_EDGE_PX) return -AUTOSCROLL_MAX_PX * clamp(1 - (pos - lo) / AUTOSCROLL_EDGE_PX, 0, 1);
+      if (pos > hi - AUTOSCROLL_EDGE_PX) return AUTOSCROLL_MAX_PX * clamp(1 - (hi - pos) / AUTOSCROLL_EDGE_PX, 0, 1);
+      return 0;
+    };
+    if (!shell.classList.contains('narrow')) {
+      const br = board.getBoundingClientRect();
+      board.scrollLeft += edge(d.x, br.left, br.right);
+    }
+    if (d.kind === 'task') {
+      const body = d.el.closest('.panel')?.querySelector('.panel-body');
+      if (body) {
+        const r = body.getBoundingClientRect();
+        if (d.x >= r.left && d.x <= r.right) body.scrollTop += edge(d.y, r.top, r.bottom);
+      }
     }
   }
 
-  let panelReturn = null;
-  function endPanelDrag(e) {
+  const BOUNCE = 'cubic-bezier(.34,1.3,.6,1)';
+  // Lists: the slot follows the pointer. Once it's past the middle of another list, that
+  // list slides over. Layout positions are used so gliding lists don't flicker.
+  function shiftPanels(d) {
+    const br = board.getBoundingClientRect();
+    const x = d.x - br.left + board.scrollLeft;
+    const others = [...board.querySelectorAll('.panel')].filter(p => p !== d.el);
+    const before = others.find(p => x < p.offsetLeft - board.offsetLeft + p.offsetWidth / 2) || $('addPanel');
+    if (d.el.nextElementSibling === before) return;
+    const moved = flip([...board.querySelectorAll('.panel, .add-panel')].filter(p => p !== d.el),
+      () => board.insertBefore(d.el, before), PANEL_SHIFT_MS, BOUNCE);
+    moved.forEach(el => setTimeout(() => el.isConnected && jiggle(el, 'x'), ms(PANEL_SHIFT_MS * .45)));
+  }
+
+  // Tasks: the slot follows the pointer, within a list or across to another.
+  function panelAt(x) {
+    if (shell.classList.contains('narrow')) return panelFor(state.activeListId);
+    let best = null, bestDist = Infinity;
+    for (const p of board.querySelectorAll('.panel')) {
+      const r = p.getBoundingClientRect();
+      const dd = x < r.left ? r.left - x : x > r.right ? x - r.right : 0;
+      if (dd < bestDist) { bestDist = dd; best = p; }
+    }
+    return best;
+  }
+  function shiftTask(d) {
+    const li = d.el;
+    const panel = panelAt(d.x);
+    if (!panel) return;
+    const ul = panel.querySelector('.list');
+    const body = panel.querySelector('.panel-body');
+    const y = d.y - body.getBoundingClientRect().top + body.scrollTop;
+    const items = [...ul.children].filter(el => el !== li && !el.classList.contains('leaving'));
+    const before = items.find(el => y < el.offsetTop + el.offsetHeight / 2) || null;
+    if (li.parentNode === ul && (li.nextElementSibling === before || (!before && !li.nextElementSibling))) return;
+    const oldPanel = li.closest('.panel');
+    const affected = [...new Set([oldPanel, panel])].flatMap(p => [...p.querySelectorAll('.task'), p.querySelector('.composer')]);
+    const moved = flip(affected.filter(el => el !== li), () => {
+      ul.insertBefore(li, before);
+      updateMeta();
+    }, FLIP_MS + 80, BOUNCE);
+    moved.filter(el => el.classList.contains('task')).forEach(el => setTimeout(() => el.isConnected && jiggle(el, 'y', .5), ms(FLIP_MS * .45)));
+  }
+
+  function release(e) {
     if (!pdrag || e.pointerId !== pdrag.pointerId) return;
     const d = pdrag;
     pdrag = null;
     document.body.classList.remove('is-dragging');
     if (d.phase === 'press') return;
     // Either way it springs into its slot: home if it never popped (or never moved),
-    // otherwise the gap it was dropped in. The shadow fades as it arrives, then it jiggles on impact.
-    const r = d.panel.getBoundingClientRect();
+    // otherwise the gap it was dropped in.
+    const r = d.el.getBoundingClientRect();
     if (d.phase === 'free') {
       d.dropped = true;
       landing = true;
@@ -947,12 +859,96 @@
       d.ghost.animate([{ scale: '1.02' }, { scale: '1' }], { duration: ms(260), easing: EASE_OUT }); // …gently
     }
     Object.assign(d, { phase: 'return', ox: r.left, oy: r.top, pvx: d.vx * 40, pvy: 0, impacted: false });
-    panelReturn = d;
+    settling = d;
+  }
+
+  // Save the new order, and remember the old one for Ctrl+Z.
+  function commitMove(d) {
+    if (d.kind === 'panel') {
+      const order = [...board.querySelectorAll('.panel')].map(p => p.dataset.list);
+      state.lists.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+      save();
+      renderChips();
+      if (order.join() !== d.before.join()) pushUndo({ kind: 'panel', order: d.before });
+    } else {
+      syncOrder(state.lists.map(l => l.id));
+      const after = taskOrder();
+      if (JSON.stringify(after) !== JSON.stringify(d.before)) pushUndo({ kind: 'task', order: d.before, task: d.el.dataset.id });
+      updateMeta();
+    }
+    landing = false;
+  }
+
+  const listOrder = () => [...board.querySelectorAll('.panel')].map(p => p.dataset.list);
+  const taskOrder = () => Object.fromEntries([...board.querySelectorAll('.panel')]
+    .map(p => [p.dataset.list, [...p.querySelectorAll('.list > .task')].map(li => li.dataset.id)]));
+
+  // Rebuild each list's order from what's on screen.
+  function syncOrder(listIds) {
+    const all = new Map();
+    state.lists.forEach(l => l.tasks.forEach(t => all.set(t.id, t)));
+    listIds.forEach(id => {
+      const list = listById(id), ul = ulFor(id);
+      if (!list || !ul) return;
+      const open = [...ul.querySelectorAll('.task')].map(li => all.get(li.dataset.id)).filter(t => t && !t.done);
+      list.tasks = open.concat(list.tasks.filter(t => t.done));
+    });
+    save();
+  }
+
+  // ===================== Undo (Ctrl+Z) for moves =====================
+  const undoStack = [];
+  function pushUndo(entry) {
+    undoStack.push(entry);
+    if (undoStack.length > UNDO_LIMIT) undoStack.shift();
+  }
+  addEventListener('keydown', e => {
+    if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'z') return;
+    const a = document.activeElement;
+    if (a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.isContentEditable)) return;
+    e.preventDefault();
+    if (pdrag || settling || landing) return;
+    const entry = undoStack.pop();
+    if (entry) undoMove(entry);
+  });
+
+  function undoMove(entry) {
+    if (entry.kind === 'panel') {
+      const tile = $('addPanel');
+      const moved = flip([...board.querySelectorAll('.panel, .add-panel')], () => {
+        entry.order.forEach(id => { const p = panelFor(id); if (p) board.insertBefore(p, tile); });
+      }, PANEL_SHIFT_MS, BOUNCE);
+      moved.forEach(el => setTimeout(() => el.isConnected && jiggle(el, 'x'), ms(PANEL_SHIFT_MS * .45)));
+      const order = listOrder();
+      state.lists.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+      save();
+      renderChips();
+      return;
+    }
+    const ids = Object.keys(entry.order).filter(id => panelFor(id));
+    const affected = ids.flatMap(id => { const p = panelFor(id); return [...p.querySelectorAll('.task'), p.querySelector('.composer')]; });
+    const moved = flip(affected, () => {
+      ids.forEach(id => {
+        const ul = ulFor(id);
+        entry.order[id].forEach(tid => {
+          const li = board.querySelector(`.task[data-id="${CSS.escape(tid)}"]`);
+          if (li && !li.classList.contains('leaving')) ul.appendChild(li);
+        });
+      });
+      updateMeta();
+    }, FLIP_MS + 160, BOUNCE);
+    moved.filter(el => el.classList.contains('task'))
+      .forEach(el => setTimeout(() => el.isConnected && jiggle(el, 'y', el.dataset.id === entry.task ? 1 : .5), ms(FLIP_MS * .55)));
+    syncOrder(ids);
+    // In the compact view, show the list the task went back to.
+    const home = ids.find(id => entry.order[id].includes(entry.task));
+    if (home && shell.classList.contains('narrow')) setActiveList(home);
   }
 
   // A quick squash-and-settle, along the direction something arrived from.
-  function jiggle(el, axis = 'x') {
-    const k = axis === 'x' ? ['1.035 .97', '.985 1.015', '1.006 .995'] : ['.97 1.035', '1.015 .985', '.995 1.006'];
+  function jiggle(el, axis = 'x', strength = 1) {
+    const s = (a, b) => `${1 + a * strength} ${1 + b * strength}`;
+    const k = axis === 'x' ? [s(.035, -.03), s(-.015, .015), s(.006, -.005)] : [s(-.03, .035), s(.015, -.015), s(-.005, .006)];
     el.animate([{ scale: '1' }, { scale: k[0], offset: .22 }, { scale: k[1], offset: .5 }, { scale: k[2], offset: .76 }, { scale: '1' }],
       { duration: ms(JIGGLE_MS), easing: 'ease-out', composite: 'add' });
   }
