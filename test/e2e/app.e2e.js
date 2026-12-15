@@ -103,6 +103,17 @@ const path = require('path');
   await win.waitForTimeout(1500);
   assert.deepEqual(await titles(win, '.panel-name'), ['Groceries', 'Tasks']);
 
+  // Dragging from an empty add-a-task box pulls the list too.
+  const box = await win.locator('.panel', { hasText: 'Tasks' }).first().locator('.composer input').boundingBox();
+  await win.mouse.move(box.x + 40, box.y + box.height / 2);
+  await win.mouse.down();
+  await win.mouse.move(box.x + 60, box.y + 10, { steps: 6 });
+  await win.waitForTimeout(120);
+  assert.equal(await win.locator('.panel-ghost').count(), 1);
+  await win.mouse.up();
+  await win.waitForTimeout(1400);
+  assert.deepEqual(await titles(win, '.panel-name'), ['Groceries', 'Tasks']);
+
   // Ctrl+Z puts the lists back, then sends the dragged task home.
   await win.click('#pageTitle');
   await win.keyboard.press('Control+z');

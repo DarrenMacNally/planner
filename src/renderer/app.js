@@ -677,10 +677,13 @@
       if (e.target.closest('button') || li.classList.contains('leaving') || li.classList.contains('editing')) return;
       pdrag = { kind: 'task', el: li };
     } else {
-      if (shell.classList.contains('narrow') || e.target.closest(NOT_PANEL_GRAB)) return;
+      // An empty add-a-task box also counts as empty space: dragging from it moves the list
+      // (a plain click still puts the cursor in it).
+      const emptyBox = e.target.matches('.composer input') && !e.target.value.trim();
+      if (shell.classList.contains('narrow') || (!emptyBox && e.target.closest(NOT_PANEL_GRAB))) return;
       const panel = e.target.closest('.panel');
       if (!panel) return;
-      e.preventDefault();
+      if (!emptyBox) e.preventDefault();
       pdrag = { kind: 'panel', el: panel };
     }
     Object.assign(pdrag, { pointerId: e.pointerId, sx: e.clientX, sy: e.clientY, x: e.clientX, y: e.clientY, phase: 'press' });
@@ -697,6 +700,8 @@
   function lift() {
     const d = pdrag;
     closeMenu();
+    if (d.el.contains(document.activeElement)) document.activeElement.blur();
+    getSelection().removeAllRanges();
     const r = d.el.getBoundingClientRect();
     const ghost = d.el.cloneNode(true);
     ghost.classList.add('panel-ghost');
