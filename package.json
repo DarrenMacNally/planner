@@ -45,7 +45,7 @@
         "provider": "github",
         "owner": "DarrenMacNally",
         "repo": "planner",
-        "releaseType": "release"
+        "releaseType": "draft"
       }
     ]
   },

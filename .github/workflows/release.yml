@@ -27,25 +27,40 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - run: npm ci
-      # A push to main whose package.json version has no release yet publishes
-      # release vX.Y.Z, which installed apps update from. Other pushes just
-      # build the installer so problems show up early.
-      - name: Decide whether to publish
+      # A push to main whose package.json version has no finished release yet
+      # publishes release vX.Y.Z, which installed apps update from. The release
+      # is made as a draft first, filled with the installer, then published, so
+      # apps never see a half-uploaded release. Other pushes only build.
+      - name: Prepare release
         id: rel
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           v=$(node -p "require('./package.json').version")
-          if [ "${{ github.event_name }}" = "push" ] && ! gh release view "v$v" >/dev/null 2>&1; then
-            echo "publish=always" >> "$GITHUB_OUTPUT"; echo "Publishing v$v"
-          else
-            echo "publish=never" >> "$GITHUB_OUTPUT"; echo "v$v already released (or not a push); build only"
+          echo "tag=v$v" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" != "push" ]; then
+            echo "publish=never" >> "$GITHUB_OUTPUT"; exit 0
           fi
+          if gh release view "v$v" --json assets -q '.assets[].name' 2>/dev/null | grep -qx latest.yml; then
+            echo "publish=never" >> "$GITHUB_OUTPUT"; echo "v$v is already released; build only"; exit 0
+          fi
+          if gh release view "v$v" >/dev/null 2>&1; then
+            gh release edit "v$v" --draft=true
+          else
+            gh release create "v$v" --target "$GITHUB_SHA" --title "Planner $v" --notes "Planner $v" --draft
+          fi
+          echo "publish=always" >> "$GITHUB_OUTPUT"; echo "Publishing v$v"
       - name: Build installer
         run: npx electron-builder --win --publish ${{ steps.rel.outputs.publish }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish release
+        if: steps.rel.outputs.publish == 'always'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "${{ steps.rel.outputs.tag }}" --draft=false --latest
       - uses: actions/upload-artifact@v4
         with:
           name: Planner-installer
