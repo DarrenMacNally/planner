@@ -3,7 +3,6 @@ name: Build and release
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
 
 permissions:
@@ -28,10 +27,23 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm }
       - run: npm ci
-      # Tags (v1.2.3) publish a GitHub release that installed apps update from.
-      # Other pushes just build the installer so problems show up early.
+      # A push to main whose package.json version has no release yet publishes
+      # release vX.Y.Z, which installed apps update from. Other pushes just
+      # build the installer so problems show up early.
+      - name: Decide whether to publish
+        id: rel
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          v=$(node -p "require('./package.json').version")
+          if [ "${{ github.event_name }}" = "push" ] && ! gh release view "v$v" >/dev/null 2>&1; then
+            echo "publish=always" >> "$GITHUB_OUTPUT"; echo "Publishing v$v"
+          else
+            echo "publish=never" >> "$GITHUB_OUTPUT"; echo "v$v already released (or not a push); build only"
+          fi
       - name: Build installer
-        run: npx electron-builder --win --publish ${{ startsWith(github.ref, 'refs/tags/v') && 'always' || 'never' }}
+        run: npx electron-builder --win --publish ${{ steps.rel.outputs.publish }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - uses: actions/upload-artifact@v4

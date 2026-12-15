@@ -40,5 +40,6 @@ where it saves to localStorage instead of the data file.
 ## Releasing a new version
 
 1. Bump `version` in `package.json` (and add a migration if the data shape changed).
-2. Commit, then tag and push: `git tag v0.3.0 && git push origin main v0.3.0`.
-3. GitHub Actions builds the Windows installer and publishes the release. Installed copies pick it up automatically.
+2. Commit and push to `main`.
+3. GitHub Actions sees a version with no release yet, builds the Windows installer and publishes release `v0.3.0`.
+   Installed copies pick it up automatically. Pushes that don't change the version only build and test.
