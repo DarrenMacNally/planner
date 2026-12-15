@@ -100,12 +100,12 @@ const path = require('path');
   await shot(win, 'panel-free');
   await win.waitForTimeout(400);
   await win.mouse.up();
-  await win.waitForTimeout(700);
+  await win.waitForTimeout(1500);
   assert.deepEqual(await titles(win, '.panel-name'), ['Groceries', 'Tasks']);
 
   // Settings: checking for updates in a dev build reports it couldn't check.
   await win.click('.nav-item[data-page="settings"]');
-  await win.waitForTimeout(120);
+  await win.waitForTimeout(160);
   await shot(win, 'sidebar-moving');
   await win.waitForTimeout(130);
   await shot(win, 'settings-sweep');

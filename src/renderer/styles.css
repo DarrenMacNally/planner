@@ -358,7 +358,18 @@ h1 { font-size: 28px; font-weight: 650; letter-spacing: -.025em; margin: 0; }
 /* ================= Dragging a whole list ================= */
 .panel.panel-placeholder { opacity: 0; }
 .panel-ghost {
-  position: fixed; left: 0; top: 0; z-index: 100; margin: 0; pointer-events: none;
-  box-shadow: var(--lift) !important; will-change: transform;
+  position: fixed; left: 0; top: 0; z-index: 100; margin: 0; pointer-events: none; will-change: transform;
+}
+/* Lift shadow on its own layer so it can fade (--lift-o) as the list lifts and lands. */
+.panel-ghost::after {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  box-shadow: var(--lift); opacity: var(--lift-o, 0);
 }
 .shell.narrow .panel, .shell.narrow .panel-head { cursor: auto; }
+
+/* Page title fade-wipe */
+h1 { display: grid; }
+h1 > .t { grid-area: 1 / 1; }
+h1 > .wipe-in, h1 > .wipe-out { -webkit-mask-size: 300% 100%; mask-size: 300% 100%; -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat; }
+h1 > .wipe-in { -webkit-mask-image: linear-gradient(90deg, #000 33%, transparent 66%); mask-image: linear-gradient(90deg, #000 33%, transparent 66%); -webkit-mask-position: 100% 0; mask-position: 100% 0; }
+h1 > .wipe-out { -webkit-mask-image: linear-gradient(90deg, transparent 33%, #000 66%); mask-image: linear-gradient(90deg, transparent 33%, #000 66%); }

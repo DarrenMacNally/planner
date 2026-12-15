@@ -20,8 +20,11 @@
   const PANEL_BODY_GIVE    = .07;  // how much the whole list moves while you pull (0 = stuck, 1 = follows)
   const PANEL_STRETCH      = .35;  // how far the grabbed spot stretches toward the pointer
   const PANEL_SHIFT_MS     = 460;  // other lists gliding out of the way
-  const PANEL_SETTLE_MS    = 420;  // a dropped list settling into its slot
-  const PAGE_SWEEP_MS      = 560;  // circular reveal when switching tabs
+  const PANEL_SPRING_K     = 170;  // springiness of a released list heading to its slot (higher = snappier)
+  const PANEL_SPRING_C     = 15;   // its damping (lower = more overshoot)
+  const JIGGLE_MS          = 480;  // squash-and-settle when a list lands
+  const PAGE_SWEEP_MS      = 560;
+  const TITLE_WIPE_MS      = 520;  // page title fade-wipe  // circular reveal when switching tabs
   const POP_MS             = 460;  // each card's jelly pop
   const WAVE_MS_PER_PX     = .32;  // cards further from the clicked tab pop a little later
   const EASE_OUT    = 'cubic-bezier(.22,1,.36,1)';
@@ -228,6 +231,7 @@
   // FLIP: note where elements are, change the layout, then glide each one from old to new spot.
   function flip(elements, mutate, duration = FLIP_MS, easing = EASE_OUT) {
     const first = new Map(elements.map(el => [el, el.getBoundingClientRect()]));
+    const moved = [];
     elements.forEach(el => el.getAnimations().forEach(a => { if (a.id === 'flip') a.cancel(); }));
     mutate();
     elements.forEach(el => {
@@ -235,9 +239,11 @@
       const f = first.get(el), l = el.getBoundingClientRect();
       const dx = f.left - l.left, dy = f.top - l.top;
       if (!dx && !dy) return;
+      moved.push(el);
       const a = el.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], { duration: ms(duration), easing });
       a.id = 'flip';
     });
+    return moved;
   }
 
   // ===================== Task actions =====================
@@ -439,12 +445,31 @@
     state.ui.page = name;
     navItems.forEach(b => b.classList.toggle('active', b.dataset.page === name));
     tabs.forEach(b => { const on = b.dataset.page === name; b.classList.toggle('active', on); b.setAttribute('aria-selected', on); });
-    $('pageTitle').textContent = PAGE_TITLES[name];
+    setTitle(PAGE_TITLES[name], !instant);
     if (name === 'done') renderDone(false);
     moveIndicators(instant);
     updateMeta();
     if (instant) { void shell.offsetWidth; shell.classList.remove('no-transition'); }
     else revealPage(document.querySelector(`.page[data-page="${prev}"]`), document.querySelector(`.page[data-page="${name}"]`), from);
+  }
+
+  // Page title: the new name fades in with a soft left-to-right wipe as the old one wipes away.
+  function setTitle(text, animate) {
+    const h1 = $('pageTitle');
+    const old = h1.querySelector('.t:not(.wipe-out)');
+    if (old && old.textContent === text) return;
+    const t = document.createElement('span');
+    t.className = 't';
+    t.textContent = text;
+    h1.querySelectorAll('.wipe-out').forEach(el => el.remove());
+    if (!animate || !old || reducedMotion) { h1.replaceChildren(t); return; }
+    old.classList.add('wipe-out');
+    t.classList.add('wipe-in');
+    h1.appendChild(t);
+    const opts = { duration: TITLE_WIPE_MS, easing: EASE_OUT, fill: 'forwards' };
+    const frames = { maskPosition: ['100% 0', '0% 0'], WebkitMaskPosition: ['100% 0', '0% 0'] };
+    old.animate(frames, opts).finished.then(() => old.remove(), () => {});
+    t.animate(frames, opts).finished.then(() => t.classList.remove('wipe-in'), () => {});
   }
 
   // Page switch: the new page sweeps open in a circle from the tab that was clicked,
@@ -848,17 +873,34 @@
       shiftPanels(d);
     }
     if (d.phase === 'return') {
-      // Spring back home (slightly bouncy), warp relaxing with it.
-      d.pvx = (d.pvx || 0) + ((d.ox - d.px) * 260 - (d.pvx || 0) * 12) * dt;
-      d.pvy = (d.pvy || 0) + ((d.oy - d.py) * 260 - (d.pvy || 0) * 12) * dt;
+      // Spring into the slot (home, or the new gap): soft, slightly bouncy, warp relaxing with it.
+      d.pvx += ((d.ox - d.px) * PANEL_SPRING_K - d.pvx * PANEL_SPRING_C) * dt;
+      d.pvy += ((d.oy - d.py) * PANEL_SPRING_K - d.pvy * PANEL_SPRING_C) * dt;
       d.px += d.pvx * dt; d.py += d.pvy * dt;
+      d.vx *= .85;
       springWarp(d, dt);
-      if (Math.hypot(d.ox - d.px, d.oy - d.py) < .3 && Math.hypot(d.pvx, d.pvy) < 4 && Math.hypot(d.wx, d.wy) < .4 && !d.ghost.getAnimations().length) {
+      const dist = Math.hypot(d.ox - d.px, d.oy - d.py);
+      // The lift shadow fades as it arrives.
+      d.ghost.style.setProperty('--lift-o', clamp(dist / 90, 0, 1).toFixed(3));
+      if (!d.impacted && dist < 6) {
+        d.impacted = true;
+        jiggle(d.ghost, Math.abs(d.pvx) >= Math.abs(d.pvy) ? 'x' : 'y');
+      }
+      if (dist < .3 && Math.hypot(d.pvx, d.pvy) < 4 && Math.hypot(d.wx, d.wy) < .4 && !d.ghost.getAnimations().length) {
         d.panel.classList.remove('panel-placeholder');
         d.ghost.remove();
         panelReturn = null;
+        if (d.dropped) {
+          const order = [...board.querySelectorAll('.panel')].map(p => p.dataset.list);
+          state.lists.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+          save();
+          renderChips();
+          landing = false;
+        }
         return;
       }
+    } else {
+      d.ghost.style.setProperty('--lift-o', d.phase === 'tension' ? clamp(Math.hypot(d.x - d.sx, d.y - d.sy) / PANEL_TEAR_PX, 0, 1).toFixed(3) : '1');
     }
     d.ghost.style.transform = `translate(${d.px}px, ${d.py}px) rotate(${clamp(d.vx * .25, -2.5, 2.5)}deg)`;
     setWarp(d.ghost, d.gx, d.gy, d.wx, d.wy);
@@ -881,44 +923,38 @@
     const others = [...board.querySelectorAll('.panel')].filter(p => p !== d.panel);
     const before = others.find(p => x < p.offsetLeft - board.offsetLeft + p.offsetWidth / 2) || $('addPanel');
     if (d.panel.nextElementSibling !== before) {
-      flip([...board.querySelectorAll('.panel, .add-panel')].filter(p => p !== d.panel),
-        () => board.insertBefore(d.panel, before), PANEL_SHIFT_MS, 'cubic-bezier(.34,1.45,.6,1)');
+      const moved = flip([...board.querySelectorAll('.panel, .add-panel')].filter(p => p !== d.panel),
+        () => board.insertBefore(d.panel, before), PANEL_SHIFT_MS, 'cubic-bezier(.34,1.3,.6,1)');
+      // Each list that slid over jiggles as it lands.
+      moved.forEach(el => setTimeout(() => el.isConnected && jiggle(el, 'x'), ms(PANEL_SHIFT_MS * .45)));
     }
   }
 
   let panelReturn = null;
-  async function endPanelDrag(e) {
+  function endPanelDrag(e) {
     if (!pdrag || e.pointerId !== pdrag.pointerId) return;
     const d = pdrag;
     pdrag = null;
     document.body.classList.remove('is-dragging');
     if (d.phase === 'press') return;
-    if (d.phase === 'tension') {
-      // Snap back with a jiggle; panelFrame springs it home.
-      d.phase = 'return'; panelReturn = d;
-      d.ghost.animate([
-        { scale: '1' }, { scale: '1.03 .97', offset: .25 }, { scale: '.985 1.015', offset: .5 },
-        { scale: '1.006 .994', offset: .75 }, { scale: '1' },
-      ], { duration: ms(560), easing: 'ease-out' });
-      return;
-    }
-    cancelAnimationFrame(d.raf);
-    landing = true;
-    d.ghost.style.filter = '';
+    // Either way it springs into its slot: home if it never popped (or never moved),
+    // otherwise the gap it was dropped in. The shadow fades as it arrives, then it jiggles on impact.
     const r = d.panel.getBoundingClientRect();
-    d.ghost.getAnimations().forEach(a => { a.commitStyles(); a.cancel(); });
-    await d.ghost.animate([
-      { transform: d.ghost.style.transform, scale: d.ghost.style.scale || '1.02' },
-      { transform: `translate(${r.left}px, ${r.top}px)`, scale: '.99 1.01', offset: .75 },
-      { transform: `translate(${r.left}px, ${r.top}px)`, scale: '1' },
-    ], { duration: ms(PANEL_SETTLE_MS), easing: EASE_OUT, fill: 'forwards' }).finished.catch(() => {});
-    d.panel.classList.remove('panel-placeholder');
-    d.ghost.remove();
-    const order = [...board.querySelectorAll('.panel')].map(p => p.dataset.list);
-    state.lists.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
-    save();
-    renderChips();
-    landing = false;
+    if (d.phase === 'free') {
+      d.dropped = true;
+      landing = true;
+      d.ghost.getAnimations().forEach(a => a.cancel()); // drop the pop's enlarged scale…
+      d.ghost.animate([{ scale: '1.02' }, { scale: '1' }], { duration: ms(260), easing: EASE_OUT }); // …gently
+    }
+    Object.assign(d, { phase: 'return', ox: r.left, oy: r.top, pvx: d.vx * 40, pvy: 0, impacted: false });
+    panelReturn = d;
+  }
+
+  // A quick squash-and-settle, along the direction something arrived from.
+  function jiggle(el, axis = 'x') {
+    const k = axis === 'x' ? ['1.035 .97', '.985 1.015', '1.006 .995'] : ['.97 1.035', '1.015 .985', '.995 1.006'];
+    el.animate([{ scale: '1' }, { scale: k[0], offset: .22 }, { scale: k[1], offset: .5 }, { scale: k[2], offset: .76 }, { scale: '1' }],
+      { duration: ms(JIGGLE_MS), easing: 'ease-out', composite: 'add' });
   }
 
   // ===================== Liquid sidebar =====================
