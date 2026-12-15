@@ -16,8 +16,9 @@
   const STAGGER_MS         = 22;   // per-row delay for the fade-in on first load
   const STAGGER_MAX_ROWS   = 14;   // rows after this appear together, so long lists don't crawl in
   const NARROW_QUERY       = '(max-width: 760px)'; // below this width, show the compact one-list view
-  const PANEL_TEAR_PX      = 80;   // how far you pull a list before it pops off the board
-  const PANEL_STRETCH      = .3;   // how much the list gives while you pull (0 = stiff, 1 = follows)
+  const PANEL_TEAR_PX      = 150;  // how far you pull a list before it pops off the board
+  const PANEL_BODY_GIVE    = .07;  // how much the whole list moves while you pull (0 = stuck, 1 = follows)
+  const PANEL_STRETCH      = .5;   // how far the grabbed spot stretches toward the pointer
   const PANEL_SHIFT_MS     = 460;  // other lists gliding out of the way
   const PANEL_SETTLE_MS    = 420;  // a dropped list settling into its slot
   const PAGE_SWEEP_MS      = 560;  // circular reveal when switching tabs
@@ -745,14 +746,43 @@
   }
 
   // ===================== Dragging a whole list =====================
-  // Press on a list's empty space and pull. It stretches toward the pointer with some
-  // resistance, then pops off the board and follows freely. Other lists glide aside to
-  // make room. Let go and it settles into the gap (back where it started if you didn't move it).
+  // Press on a list's empty space and pull. A copy of the list (drawn above everything)
+  // warps from the point you grabbed, like cloth stuck to a wall: that spot stretches
+  // toward the pointer while the rest barely moves. Pull far enough and it pops free
+  // and follows the pointer; other lists glide aside. Let go and it settles into the
+  // gap. Let go before it pops and it springs back.
   let pdrag = null;
   const NOT_PANEL_GRAB = '.task, .panel-name, .more, .composer, button, input';
+  const warpMap = $('warpMap'), warpDisp = $('warpDisp'), warpFilter = $('warp');
+
+  // Displacement field: a soft round "bump" centred near the grab point. Each pixel
+  // inside it is drawn from a spot shifted back along the pull, so that area stretches.
+  function setWarp(el, gx, gy, wx, wy) {
+    const mag = Math.hypot(wx, wy);
+    if (mag < .4) { el.style.filter = ''; return; }
+    const W = el.offsetWidth, H = el.offsetHeight;
+    const S = Math.max(40, mag * 2.6);                   // displacement scale for 8-bit precision
+    const R = 110 + mag * 1.7;                           // wider than the pull, so the cloth never folds
+    const cx = gx + wx * .55 + W, cy = gy + wy * .55 + H; // in the map's coordinates (map starts at -W,-H)
+    const c = v => Math.round(clamp(.5 + v, 0, 1) * 255);
+    const k = 1.25 / S;
+    const stops = [[0, 1], [.3, .82], [.6, .42], [.85, .1], [1, 0]]
+      .map(([o, w]) => `<stop offset="${o}" stop-color="rgb(${c(-wx * k * w)},${c(-wy * k * w)},128)"/>`).join('');
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${3 * W}" height="${3 * H}">` +
+      `<defs><radialGradient id="g" gradientUnits="userSpaceOnUse" cx="${cx}" cy="${cy}" r="${R}">${stops}</radialGradient></defs>` +
+      `<rect width="100%" height="100%" fill="rgb(128,128,128)"/><circle cx="${cx}" cy="${cy}" r="${R}" fill="url(#g)"/></svg>`;
+    const url = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    for (const n of [warpFilter, warpMap]) {
+      n.setAttribute('x', -W); n.setAttribute('y', -H); n.setAttribute('width', 3 * W); n.setAttribute('height', 3 * H);
+    }
+    warpMap.setAttribute('href', url);
+    warpMap.setAttributeNS('http://www.w3.org/1999/xlink', 'href', url);
+    warpDisp.setAttribute('scale', S);
+    el.style.filter = 'url(#warp)';
+  }
 
   board.addEventListener('pointerdown', e => {
-    if (e.button !== 0 || landing || pdrag || shell.classList.contains('narrow')) return;
+    if (e.button !== 0 || landing || pdrag || panelReturn || shell.classList.contains('narrow')) return;
     if (e.target.closest(NOT_PANEL_GRAB)) return;
     const panel = e.target.closest('.panel');
     if (!panel) return;
@@ -762,98 +792,113 @@
   addEventListener('pointermove', e => {
     if (!pdrag || e.pointerId !== pdrag.pointerId) return;
     pdrag.x = e.clientX; pdrag.y = e.clientY;
-    const dx = pdrag.x - pdrag.sx, dy = pdrag.y - pdrag.sy, d = Math.hypot(dx, dy);
-    if (pdrag.phase === 'press' && d > DRAG_THRESHOLD_PX) {
-      pdrag.phase = 'tension';
-      closeMenu();
-      pdrag.panel.classList.add('lifting');
-      document.body.classList.add('is-dragging');
-    }
-    if (pdrag.phase === 'tension') {
-      if (d >= PANEL_TEAR_PX) popPanel();
-      else {
-        // Rubber band: gives a little, stretches slightly along the pull.
-        const t = d / PANEL_TEAR_PX;
-        const pull = d * PANEL_STRETCH * (1 - t * .35);
-        const ux = d ? dx / d : 0, uy = d ? dy / d : 0;
-        pdrag.panel.style.transform = `translate(${ux * pull}px, ${uy * pull}px) scale(${1 + Math.abs(ux) * t * .02}, ${1 + Math.abs(uy) * t * .02})`;
-      }
-    }
+    if (pdrag.phase === 'press' && Math.hypot(pdrag.x - pdrag.sx, pdrag.y - pdrag.sy) > DRAG_THRESHOLD_PX) liftPanel();
   });
   addEventListener('pointerup', endPanelDrag);
   addEventListener('pointercancel', endPanelDrag);
 
-  function popPanel() {
-    const { panel } = pdrag;
-    const pulled = panel.getBoundingClientRect();
-    panel.style.transform = '';
-    const r = panel.getBoundingClientRect();
-    const ghost = panel.cloneNode(true);
-    ghost.classList.remove('lifting');
+  function liftPanel() {
+    const d = pdrag;
+    closeMenu();
+    const r = d.panel.getBoundingClientRect();
+    const ghost = d.panel.cloneNode(true);
     ghost.classList.add('panel-ghost');
     ghost.style.width = r.width + 'px';
     ghost.style.height = r.height + 'px';
     document.body.appendChild(ghost);
-    panel.classList.remove('lifting');
-    panel.classList.add('panel-placeholder');
-    Object.assign(pdrag, {
-      phase: 'free', ghost, w: r.width, h: r.height,
-      offX: pdrag.sx - r.left, offY: pdrag.sy - r.top,
-      px: pulled.left, py: pulled.top, vx: 0,
+    d.panel.classList.add('panel-placeholder');
+    document.body.classList.add('is-dragging');
+    Object.assign(d, {
+      phase: 'tension', ghost, w: r.width, h: r.height, ox: r.left, oy: r.top,
+      gx: d.sx - r.left, gy: d.sy - r.top,   // grab point inside the list
+      px: r.left, py: r.top, vx: 0,          // list position
+      wx: 0, wy: 0, wvx: 0, wvy: 0,          // warp (stretch at the grab point) and its velocity
     });
-    ghost.style.transform = `translate(${pdrag.px}px, ${pdrag.py}px)`;
-    // The "pop": a quick jelly bounce as it comes free.
-    ghost.animate([{ scale: '1' }, { scale: '1.05 1.04', offset: .4 }, { scale: '1.025' }],
-      { duration: ms(360), easing: 'cubic-bezier(.33,.9,.45,1)', fill: 'forwards' });
-    pdrag.raf = requestAnimationFrame(followPanel);
+    d.raf = requestAnimationFrame(panelFrame);
   }
 
-  function followPanel() {
-    if (!pdrag || pdrag.phase !== 'free') return;
-    const d = pdrag;
-    const tx = d.x - d.offX, ty = d.y - d.offY;
-    const nx = d.px + (tx - d.px) * .32, ny = d.py + (ty - d.py) * .32; // soft follow
-    d.vx = d.vx * .7 + (nx - d.px) * .3;
-    d.px = nx; d.py = ny;
+  function panelFrame() {
+    const d = pdrag || panelReturn;
+    if (!d) return;
+    const dt = 1 / 60;
+    if (d.phase === 'tension') {
+      const dx = d.x - d.sx, dy = d.y - d.sy, dist = Math.hypot(dx, dy);
+      if (dist >= PANEL_TEAR_PX) {
+        d.phase = 'free';
+        // Pop: the stretched spot snaps back with a wobble as the list comes free.
+        d.ghost.animate([{ scale: '1' }, { scale: '1.045 1.035', offset: .4 }, { scale: '1.02' }],
+          { duration: ms(380), easing: 'cubic-bezier(.33,.9,.45,1)', fill: 'forwards' });
+      } else {
+        // Resistance: the body barely moves; the grabbed spot stretches, less and less.
+        const t = dist / PANEL_TEAR_PX;
+        const body = PANEL_BODY_GIVE * (1 - t * .3);
+        const stretch = PANEL_STRETCH * (1 - t * .25);
+        const tx = d.ox + dx * body, ty = d.oy + dy * body;
+        d.px += (tx - d.px) * .5; d.py += (ty - d.py) * .5;
+        d.wx += (dx * stretch - d.wx) * .5; d.wy += (dy * stretch - d.wy) * .5;
+      }
+    }
+    if (d.phase === 'free') {
+      const tx = d.x - d.gx, ty = d.y - d.gy;
+      const nx = d.px + (tx - d.px) * .3, ny = d.py + (ty - d.py) * .3;
+      d.vx = d.vx * .7 + (nx - d.px) * .3;
+      d.px = nx; d.py = ny;
+      springWarp(d, dt);
+      autoScrollBoard(d.x);
+      shiftPanels(d);
+    }
+    if (d.phase === 'return') {
+      // Spring back home (slightly bouncy), warp relaxing with it.
+      d.pvx = (d.pvx || 0) + ((d.ox - d.px) * 230 - (d.pvx || 0) * 19) * dt;
+      d.pvy = (d.pvy || 0) + ((d.oy - d.py) * 230 - (d.pvy || 0) * 19) * dt;
+      d.px += d.pvx * dt; d.py += d.pvy * dt;
+      springWarp(d, dt);
+      if (Math.hypot(d.ox - d.px, d.oy - d.py) < .3 && Math.hypot(d.pvx, d.pvy) < 4 && Math.hypot(d.wx, d.wy) < .4) {
+        d.panel.classList.remove('panel-placeholder');
+        d.ghost.remove();
+        panelReturn = null;
+        return;
+      }
+    }
     d.ghost.style.transform = `translate(${d.px}px, ${d.py}px) rotate(${clamp(d.vx * .25, -2.5, 2.5)}deg)`;
-
-    // Horizontal auto-scroll near the board's edges.
+    setWarp(d.ghost, d.gx, d.gy, d.wx, d.wy);
+    d.raf = requestAnimationFrame(panelFrame);
+  }
+  function springWarp(d, dt) {
+    d.wvx += (-d.wx * 320 - d.wvx * 13) * dt; d.wvy += (-d.wy * 320 - d.wvy * 13) * dt;
+    d.wx += d.wvx * dt; d.wy += d.wvy * dt;
+  }
+  function autoScrollBoard(x) {
     const br = board.getBoundingClientRect();
-    if (d.x < br.left + AUTOSCROLL_EDGE_PX) board.scrollLeft -= AUTOSCROLL_MAX_PX * clamp(1 - (d.x - br.left) / AUTOSCROLL_EDGE_PX, 0, 1);
-    else if (d.x > br.right - AUTOSCROLL_EDGE_PX) board.scrollLeft += AUTOSCROLL_MAX_PX * clamp(1 - (br.right - d.x) / AUTOSCROLL_EDGE_PX, 0, 1);
-
-    // Find the slot under the list's centre, using layout positions so gliding lists don't flicker.
+    if (x < br.left + AUTOSCROLL_EDGE_PX) board.scrollLeft -= AUTOSCROLL_MAX_PX * clamp(1 - (x - br.left) / AUTOSCROLL_EDGE_PX, 0, 1);
+    else if (x > br.right - AUTOSCROLL_EDGE_PX) board.scrollLeft += AUTOSCROLL_MAX_PX * clamp(1 - (br.right - x) / AUTOSCROLL_EDGE_PX, 0, 1);
+  }
+  // Find the slot under the list's centre, using layout positions so gliding lists don't flicker.
+  function shiftPanels(d) {
+    const br = board.getBoundingClientRect();
     const centre = d.px + d.w / 2 - br.left + board.scrollLeft;
     const others = [...board.querySelectorAll('.panel')].filter(p => p !== d.panel);
     const before = others.find(p => centre < p.offsetLeft - board.offsetLeft + p.offsetWidth / 2) || $('addPanel');
     if (d.panel.nextElementSibling !== before) {
       flip([...board.querySelectorAll('.panel, .add-panel')].filter(p => p !== d.panel), () => board.insertBefore(d.panel, before), PANEL_SHIFT_MS);
     }
-    d.raf = requestAnimationFrame(followPanel);
   }
 
+  let panelReturn = null;
   async function endPanelDrag(e) {
     if (!pdrag || e.pointerId !== pdrag.pointerId) return;
     const d = pdrag;
     pdrag = null;
-    cancelAnimationFrame(d.raf);
     document.body.classList.remove('is-dragging');
-    if (d.phase === 'tension') {
-      // Not pulled far enough: spring back.
-      const from = d.panel.style.transform;
-      d.panel.style.transform = '';
-      await d.panel.animate([{ transform: from }, { transform: 'none' }],
-        { duration: ms(480), easing: 'cubic-bezier(.34,1.56,.64,1)' }).finished.catch(() => {});
-      d.panel.classList.remove('lifting');
-      return;
-    }
-    if (d.phase !== 'free') return;
+    if (d.phase === 'press') return;
+    if (d.phase === 'tension') { d.phase = 'return'; panelReturn = d; return; } // panelFrame carries on
+    cancelAnimationFrame(d.raf);
     landing = true;
+    d.ghost.style.filter = '';
     const r = d.panel.getBoundingClientRect();
-    d.ghost.getAnimations().forEach(a => a.commitStyles && a.commitStyles());
-    d.ghost.getAnimations().forEach(a => a.cancel());
+    d.ghost.getAnimations().forEach(a => { a.commitStyles(); a.cancel(); });
     await d.ghost.animate([
-      { transform: d.ghost.style.transform, scale: d.ghost.style.scale || '1.025' },
+      { transform: d.ghost.style.transform, scale: d.ghost.style.scale || '1.02' },
       { transform: `translate(${r.left}px, ${r.top}px)`, scale: '.99 1.01', offset: .75 },
       { transform: `translate(${r.left}px, ${r.top}px)`, scale: '1' },
     ], { duration: ms(PANEL_SETTLE_MS), easing: EASE_OUT, fill: 'forwards' }).finished.catch(() => {});
@@ -871,7 +916,7 @@
   // bulge flows along the edge on a spring: it stretches while moving and wobbles to rest.
   const liquid = (() => {
     const sidebar = $('sidebar'), fill = $('sidebarFill'), edge = $('sidebarEdge');
-    const BULGE = 11, SPREAD = 46;
+    const BULGE = 10, SPREAD = 46; // sidebar 58px + bulge 10px: icon sits 12px from each side
     let y = null, v = 0, target = 0, amp = BULGE, ampV = 0, raf = 0, navTop = 0;
     function draw() {
       const W = sidebar.offsetWidth, H = sidebar.offsetHeight;

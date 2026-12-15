@@ -6,7 +6,7 @@
   --gap: 6px;                                     /* space between task rows */
   --radius: 12px;
   --accent: #4f7cff;
-  --sidebar-w: 68px;
+  --sidebar-w: 58px;
   --panel-w: 300px;
 }
 [data-theme="light"] {
@@ -73,7 +73,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; 
 /* ================= Sidebar ================= */
 .sidebar {
   flex: none; width: var(--sidebar-w); height: 100%;
-  display: flex; flex-direction: column; align-items: center; padding: 26px 12px 16px;
+  display: flex; flex-direction: column; align-items: flex-start; padding: 26px 2px 16px 12px;
   position: relative; z-index: 20;
 }
 /* The sidebar's background is drawn as a shape whose edge bulges around the selected tab. */
@@ -356,7 +356,6 @@ h1 { font-size: 28px; font-weight: 650; letter-spacing: -.025em; margin: 0; }
 }
 
 /* ================= Dragging a whole list ================= */
-.panel.lifting { position: relative; z-index: 30; transition: none; }
 .panel.panel-placeholder { opacity: 0; }
 .panel-ghost {
   position: fixed; left: 0; top: 0; z-index: 100; margin: 0; pointer-events: none;

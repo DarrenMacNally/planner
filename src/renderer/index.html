@@ -92,6 +92,14 @@
   <button type="button" role="menuitem" data-act="delete" class="danger">Delete</button>
 </div>
 
+<!-- Used to warp a list when you pull it (see setWarp in app.js) -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <filter id="warp" filterUnits="userSpaceOnUse" primitiveUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+    <feImage id="warpMap" result="map" preserveAspectRatio="none"/>
+    <feDisplacementMap id="warpDisp" in="SourceGraphic" in2="map" xChannelSelector="R" yChannelSelector="G" scale="0"/>
+  </filter>
+</svg>
+
 <script src="app.js"></script>
 </body>
 </html>
