@@ -3,9 +3,9 @@
 // Automatic updates from GitHub Releases (configured under "publish" in package.json).
 //
 // On launch, and every few hours after, the app checks for a newer release and
-// downloads it in the background. When it's ready, the window shows a "Restart
-// to update" prompt. If you ignore it, the update installs the next time you
-// close Planner. Your data file is backed up just before the update installs,
+// downloads it in the background. Settings > Check for updates does the same on
+// demand and then offers "Restart to update". Otherwise a downloaded update
+// installs the next time you close Planner. Your data file is backed up just before the update installs,
 // and migrated (if the new version needs it) the first time the new version opens.
 
 const { app, ipcMain } = require('electron');
@@ -23,10 +23,12 @@ function init({ getWindow, store, log }) {
     store.backup(`before-update-from-${app.getVersion()}`);
     setImmediate(() => autoUpdater.quitAndInstall(true, true));
   });
-  ipcMain.handle('planner:check-updates', () => check());
-
   // Only packaged builds can update themselves.
-  if (!app.isPackaged && !process.env.PLANNER_FORCE_UPDATES) return;
+  if (!app.isPackaged && !process.env.PLANNER_FORCE_UPDATES) {
+    ipcMain.handle('planner:check-updates', () => { send('checking'); setTimeout(() => send('error'), 600); });
+    return;
+  }
+  ipcMain.handle('planner:check-updates', () => check());
 
   autoUpdater.logger = log;
   autoUpdater.autoDownload = true;

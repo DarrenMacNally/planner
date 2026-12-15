@@ -9,5 +9,6 @@ contextBridge.exposeInMainWorld('plannerDesktop', {
   openDataFolder: () => ipcRenderer.invoke('planner:open-data-folder'),
   checkForUpdates: () => ipcRenderer.invoke('planner:check-updates'),
   installUpdate: () => ipcRenderer.invoke('planner:install-update'),
+  setCompact: compact => ipcRenderer.invoke('planner:set-compact', compact),
   onUpdateStatus: fn => ipcRenderer.on('planner:update-status', (_e, s) => fn(s)),
 });

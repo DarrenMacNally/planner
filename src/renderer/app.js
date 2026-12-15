@@ -16,6 +16,9 @@
   const STAGGER_MS         = 22;   // per-row delay for the fade-in on first load
   const STAGGER_MAX_ROWS   = 14;   // rows after this appear together, so long lists don't crawl in
   const NARROW_QUERY       = '(max-width: 760px)'; // below this width, show the compact one-list view
+  const PAGE_SWEEP_MS      = 560;  // circular reveal when switching tabs
+  const POP_MS             = 460;  // each card's jelly pop
+  const WAVE_MS_PER_PX     = .32;  // cards further from the clicked tab pop a little later
   const EASE_OUT    = 'cubic-bezier(.22,1,.36,1)';
   const EASE_IN_OUT = 'cubic-bezier(.65,0,.35,1)';
 
@@ -122,9 +125,7 @@
       `<header class="panel-head"><h2 class="panel-name"></h2>` +
         `<button class="icon-btn sm more" type="button" aria-label="List options" aria-haspopup="menu" aria-expanded="false">${ICON_DOTS}</button></header>` +
       `<div class="panel-body"><ul class="list"></ul></div>` +
-      `<form class="composer" autocomplete="off"><svg class="plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>` +
-        `<input type="text" placeholder="Add a task" maxlength="300" aria-label="New task">` +
-        `<button class="send" type="submit" aria-label="Add task"><svg viewBox="0 0 24 24"><path d="M5 12h13M13 6l6 6-6 6"/></svg></button></form>`;
+      `<form class="composer" autocomplete="off"><input type="text" maxlength="300" aria-label="New task"></form>`;
     p.querySelector('.panel-name').textContent = list.name;
     fillPanel(p, list);
     return p;
@@ -151,7 +152,7 @@
     board.replaceChildren(...panels, addTile());
     markCurrentPanel();
     renderChips();
-    updateMeta(false);
+    updateMeta();
     if (!stagger || reducedMotion) return;
     panels.forEach((p, i) => {
       p.animate([{ opacity: 0, transform: 'translateY(10px)' }, { opacity: 1, transform: 'none' }],
@@ -179,7 +180,7 @@
     chips.replaceChildren(...items, add);
   }
 
-  function renderDone() {
+  function renderDone(animate = true) {
     const groups = state.lists
       .map(l => ({ list: l, done: l.tasks.filter(t => t.done).sort((a, b) => b.completedAt - a.completedAt) }))
       .filter(g => g.done.length)
@@ -193,24 +194,12 @@
         return g;
       });
     doneWrap.replaceChildren(...groups);
-    updateMeta(false);
-    groups.forEach((g, i) => g.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }],
+    updateMeta();
+    if (animate) groups.forEach((g, i) => g.animate([{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }],
       { duration: ms(380), delay: ms(i * 40), easing: EASE_OUT, fill: 'backwards' }));
   }
 
-  function setCount(el, n, pop) {
-    if (!el || el.textContent === String(n)) return;
-    el.textContent = n;
-    if (pop && !reducedMotion) el.animate([{ transform: 'scale(1.35)' }, { transform: 'scale(1)' }], { duration: 380, easing: 'cubic-bezier(.34,1.56,.64,1)' });
-  }
-
-  function updateMeta(pop) {
-    let open = 0, done = 0;
-    state.lists.forEach(l => l.tasks.forEach(t => { if (t.done) done++; else open++; }));
-    setCount($('navTasksCount'), open, pop);
-    setCount($('navDoneCount'), done, pop);
-    setCount($('tabTasksCount'), open, pop);
-    setCount($('tabDoneCount'), done, pop);
+  function updateMeta() {
     $('doneEmpty').classList.toggle('show', doneWrap.children.length === 0);
     board.querySelectorAll('.panel').forEach(p => p.classList.toggle('is-empty', p.querySelector('.list').children.length === 0));
   }
@@ -260,7 +249,7 @@
     const bottom = body.scrollHeight - body.clientHeight;
     animateIn(li);
     body.scrollTo({ top: bottom, behavior: reducedMotion ? 'auto' : 'smooth' });
-    updateMeta(true);
+    updateMeta();
   }
 
   async function toggleTask(li) {
@@ -276,7 +265,7 @@
     task.completedAt = completing ? Date.now() : null;
     if (!completing) list.tasks = list.tasks.filter(t => t !== task).concat(task); // restored tasks go to the end of their list
     save();
-    updateMeta(true);
+    updateMeta();
 
     await wait(ms(completing ? CHECK_HOLD_MS : UNCHECK_HOLD_MS));
     const group = li.closest('.done-group');
@@ -287,7 +276,7 @@
       const ul = ulFor(list.id);
       if (ul) ul.append(taskEl(task));
     }
-    updateMeta(false);
+    updateMeta();
   }
 
   async function deleteTask(li) {
@@ -299,12 +288,12 @@
     li.classList.add('leaving');
     list.tasks.splice(index, 1);
     save();
-    updateMeta(true);
+    updateMeta();
     const group = li.closest('.done-group');
     const lastInGroup = group && !group.querySelector('.task:not(.leaving)');
     await collapse(lastInGroup ? group : li, { slide: !lastInGroup });
     (lastInGroup ? group : li).remove();
-    updateMeta(false);
+    updateMeta();
   }
 
   // Inline editing for task titles and list names.
@@ -355,7 +344,7 @@
       { duration: ms(PANEL_IN_MS), easing: EASE_OUT });
     markCurrentPanel();
     renderChips();
-    updateMeta(true);
+    updateMeta();
     if (!shell.classList.contains('narrow')) board.scrollTo({ left: board.scrollWidth, behavior: reducedMotion ? 'auto' : 'smooth' });
     // Start naming it straight away. In the compact view the name lives in the chip row, so rename there.
     if (shell.classList.contains('narrow')) renameListInChip(list.id);
@@ -408,7 +397,7 @@
     }
     if (panel) panel.remove();
     markCurrentPanel(true);
-    updateMeta(true);
+    updateMeta();
   }
 
   // ===================== Compact view: current list =====================
@@ -436,17 +425,50 @@
   }
 
   // ===================== Pages and navigation =====================
-  function setPage(name, { instant = false } = {}) {
+  const PAGE_TITLES = { tasks: 'Tasks', done: 'Completed', settings: 'Settings' };
+  function setPage(name, { instant = false, from = null } = {}) {
+    const prev = shell.dataset.page;
+    if (!instant && prev === name) return;
     if (instant) shell.classList.add('no-transition');
     shell.dataset.page = name;
     state.ui.page = name;
     navItems.forEach(b => b.classList.toggle('active', b.dataset.page === name));
     tabs.forEach(b => { const on = b.dataset.page === name; b.classList.toggle('active', on); b.setAttribute('aria-selected', on); });
-    $('pageTitle').textContent = name === 'done' ? 'Completed' : 'Tasks';
-    if (name === 'done') renderDone();
+    $('pageTitle').textContent = PAGE_TITLES[name];
+    if (name === 'done') renderDone(false);
     moveIndicators(instant);
-    updateMeta(false);
+    updateMeta();
     if (instant) { void shell.offsetWidth; shell.classList.remove('no-transition'); }
+    else revealPage(document.querySelector(`.page[data-page="${prev}"]`), document.querySelector(`.page[data-page="${name}"]`), from);
+  }
+
+  // Page switch: the new page sweeps open in a circle from the tab that was clicked,
+  // and its cards pop in with a small jelly bounce as the wave reaches them.
+  let revealing = null;
+  function revealPage(oldPage, page, from) {
+    if (revealing) revealing.finish();
+    if (reducedMotion) return;
+    const r = (from || $('pageTitle')).getBoundingClientRect();
+    const ox = r.left + r.width / 2, oy = r.top + r.height / 2;
+    const pr = page.getBoundingClientRect();
+    const x = ox - pr.left, y = oy - pr.top;
+    const radius = Math.hypot(Math.max(Math.abs(x), Math.abs(pr.width - x)), Math.max(Math.abs(y), Math.abs(pr.height - y)));
+    if (oldPage) oldPage.classList.add('leaving');
+    revealing = page.animate(
+      { clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${radius}px at ${x}px ${y}px)`] },
+      { duration: PAGE_SWEEP_MS, easing: EASE_OUT });
+    revealing.finished.catch(() => {}).then(() => { if (oldPage) oldPage.classList.remove('leaving'); revealing = null; });
+    const cards = [...page.querySelectorAll('.panel, .add-panel, .done-group, .setting, .empty.show')].filter(el => el.offsetParent);
+    cards.forEach(el => {
+      const c = el.getBoundingClientRect();
+      const d = Math.hypot(c.left + c.width / 2 - ox, c.top + Math.min(c.height, 120) / 2 - oy);
+      el.animate([
+        { transform: 'scale(.86)', opacity: 0 },
+        { transform: 'scale(1.035, 1.025)', opacity: 1, offset: .5 },
+        { transform: 'scale(.99, .995)', offset: .75 },
+        { transform: 'none', opacity: 1 },
+      ], { duration: POP_MS, delay: Math.min(d * WAVE_MS_PER_PX, 320), easing: 'cubic-bezier(.33,.9,.45,1)', fill: 'backwards' });
+    });
   }
   function moveIndicators(instant) {
     const n = navItems.find(b => b.classList.contains('active'));
@@ -465,11 +487,19 @@
     }
   }
 
+  // Compact view: below NARROW_QUERY width. The toggle resizes the desktop window;
+  // in a browser (preview) it switches the layout without resizing.
   const narrowMq = matchMedia(NARROW_QUERY);
+  let forceCompact = false;
   function applyWidth() {
-    shell.classList.toggle('narrow', narrowMq.matches);
+    shell.classList.toggle('narrow', narrowMq.matches || forceCompact);
     moveIndicators(true);
   }
+  $('sizeBtn').addEventListener('click', () => {
+    const toCompact = !shell.classList.contains('narrow');
+    if (desktop) desktop.setCompact(toCompact);
+    else { forceCompact = toCompact; applyWidth(); }
+  });
   narrowMq.addEventListener('change', applyWidth);
   addEventListener('resize', () => moveIndicators(true));
 
@@ -504,8 +534,8 @@
 
 
   // ===================== Events =====================
-  navItems.forEach(b => b.addEventListener('click', () => { setPage(b.dataset.page); save(); }));
-  tabs.forEach(b => b.addEventListener('click', () => { setPage(b.dataset.page); save(); }));
+  navItems.forEach(b => b.addEventListener('click', () => { setPage(b.dataset.page, { from: b }); save(); }));
+  tabs.forEach(b => b.addEventListener('click', () => { setPage(b.dataset.page, { from: b }); save(); }));
 
   chips.addEventListener('click', e => {
     const c = e.target.closest('.chip');
@@ -699,7 +729,7 @@
     d.li.classList.remove('placeholder');
     d.ghost.remove();
     syncOrder(affectedLists);
-    updateMeta(true);
+    updateMeta();
     landing = false;
   }
 
@@ -716,14 +746,39 @@
     save();
   }
 
-  // ===================== Desktop: version and updates =====================
+  // ===================== Settings: updates =====================
+  const checkBtn = $('checkBtn');
+  const CHECK_LABEL = 'Check for updates';
+  let updateReady = false;
+  function setCheck(text, { disabled = false, ready = false } = {}) {
+    checkBtn.textContent = text;
+    checkBtn.disabled = disabled;
+    checkBtn.classList.toggle('ready', ready);
+  }
   if (desktop) {
-    const bar = $('updateBar'), text = $('updateText'), btn = $('updateBtn');
+    desktop.info().then(i => { $('versionLabel').textContent = 'Version ' + i.version; });
+    let resetTimer = 0;
     desktop.onUpdateStatus(s => {
-      if (s.status !== 'ready') return;
-      bar.classList.add('show');
+      clearTimeout(resetTimer);
+      if (updateReady && s.status !== 'ready') return;
+      if (s.status === 'checking') setCheck('Checking…', { disabled: true });
+      else if (s.status === 'downloading') setCheck('Downloading…', { disabled: true });
+      else if (s.status === 'ready') { updateReady = true; setCheck('Restart to update', { ready: true }); }
+      else {
+        setCheck(s.status === 'current' ? 'Up to date' : 'Couldn’t check', { disabled: true });
+        resetTimer = setTimeout(() => setCheck(CHECK_LABEL), 2500);
+      }
     });
-    btn.addEventListener('click', () => { btn.disabled = true; desktop.installUpdate(); });
+    checkBtn.addEventListener('click', () => {
+      if (updateReady) { setCheck('Restarting…', { disabled: true }); desktop.installUpdate(); }
+      else desktop.checkForUpdates();
+    });
+  } else {
+    $('versionLabel').textContent = 'Preview';
+    checkBtn.addEventListener('click', () => {
+      setCheck('Desktop app only', { disabled: true });
+      setTimeout(() => setCheck(CHECK_LABEL), 2000);
+    });
   }
 
   // ===================== Boot =====================

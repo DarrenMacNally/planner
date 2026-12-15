@@ -22,13 +22,17 @@
   <aside class="sidebar" id="sidebar">
     <nav class="nav" id="nav">
       <div class="nav-pill" id="navPill"></div>
-      <button class="nav-item" type="button" data-page="tasks">
+      <button class="nav-item" type="button" data-page="tasks" aria-label="Tasks">
         <svg viewBox="0 0 24 24"><rect x="3.5" y="4" width="7" height="16" rx="2"/><rect x="13.5" y="4" width="7" height="10" rx="2"/></svg>
-        <span class="label">Tasks</span><span class="count" id="navTasksCount">0</span>
+        <span class="tip">Tasks</span>
       </button>
-      <button class="nav-item" type="button" data-page="done">
+      <button class="nav-item" type="button" data-page="done" aria-label="Completed">
         <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.3l2.5 2.5 4.6-5"/></svg>
-        <span class="label">Completed</span><span class="count" id="navDoneCount">0</span>
+        <span class="tip">Completed</span>
+      </button>
+      <button class="nav-item" type="button" data-page="settings" aria-label="Settings">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+        <span class="tip">Settings</span>
       </button>
     </nav>
   </aside>
@@ -39,16 +43,23 @@
         <h1 id="pageTitle">Tasks</h1>
         <div class="date" id="today"></div>
       </div>
+      <div class="actions">
+      <button class="icon-btn size-btn" id="sizeBtn" type="button" aria-label="Compact or full view" title="Compact or full view">
+        <svg class="to-compact" viewBox="0 0 24 24"><path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7"/></svg>
+        <svg class="to-full" viewBox="0 0 24 24"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
+      </button>
       <button class="icon-btn theme-btn" id="themeBtn" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">
         <svg class="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
         <svg class="moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></svg>
       </button>
+      </div>
     </header>
 
     <!-- Compact view only: page tabs and list chips -->
     <nav class="tabs narrow-only" role="tablist">
-      <button class="tab" type="button" role="tab" data-page="tasks">Tasks<span class="count" id="tabTasksCount">0</span></button>
-      <button class="tab" type="button" role="tab" data-page="done">Completed<span class="count" id="tabDoneCount">0</span></button>
+      <button class="tab" type="button" role="tab" data-page="tasks">Tasks</button>
+      <button class="tab" type="button" role="tab" data-page="done">Completed</button>
+      <button class="tab" type="button" role="tab" data-page="settings">Settings</button>
       <div class="tab-indicator" id="tabIndicator"></div>
     </nav>
     <div class="chips narrow-only" id="chips"></div>
@@ -64,14 +75,15 @@
           <strong>Nothing completed yet</strong>
         </div>
       </section>
+      <section class="page" data-page="settings" id="settingsPage">
+        <div class="settings">
+          <div class="setting">
+            <span id="versionLabel">Version</span>
+            <button class="pill-btn" type="button" id="checkBtn">Check for updates</button>
+          </div>
+        </div>
+      </section>
     </div>
-
-    <div class="update-bar" id="updateBar" role="status"><div>
-      <div class="update-inner">
-        <span id="updateText">Update ready</span>
-        <button type="button" id="updateBtn">Restart</button>
-      </div>
-    </div></div>
   </main>
 </div>
 

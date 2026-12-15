@@ -75,6 +75,29 @@ if (!app.requestSingleInstanceLock()) {
     win.on('closed', () => { win = null; });
   }
 
+  // ---- Compact / full toggle: animate the window to a narrow or wide size ----
+  const COMPACT_WIDTH = 420;
+  const RESIZE_MS = 320;
+  let lastFullWidth = 1180;
+  let resizeTimer = null;
+  ipcMain.handle('planner:set-compact', (_e, compact) => {
+    if (!win) return;
+    if (win.isMaximized()) win.unmaximize();
+    const from = win.getBounds();
+    if (compact && from.width > COMPACT_WIDTH + 100) lastFullWidth = from.width;
+    const area = screen.getDisplayMatching(from).workArea;
+    const toWidth = compact ? COMPACT_WIDTH : Math.min(lastFullWidth, area.x + area.width - from.x);
+    clearInterval(resizeTimer);
+    const start = Date.now();
+    const ease = t => 1 - Math.pow(1 - t, 3);
+    resizeTimer = setInterval(() => {
+      if (!win || win.isDestroyed()) return clearInterval(resizeTimer);
+      const t = Math.min(1, (Date.now() - start) / RESIZE_MS);
+      win.setBounds({ x: from.x, y: from.y, height: from.height, width: Math.round(from.width + (toWidth - from.width) * ease(t)) });
+      if (t === 1) clearInterval(resizeTimer);
+    }, 1000 / 60);
+  });
+
   // ---- Data IPC ----
   ipcMain.on('planner:load', e => { e.returnValue = store.data; });
   ipcMain.handle('planner:save', (_e, data) => store.save(data));

@@ -36,7 +36,6 @@ const path = require('path');
 
   // Existing tasks show up in the first list.
   assert.deepEqual(await titles(win, '.panel[data-list="L1"] .title'), ['Book dentist', 'Renew car insurance']);
-  assert.equal(await win.textContent('#navDoneCount'), '1');
 
   // New list, named straight away.
   await win.click('#addPanel');
@@ -80,8 +79,22 @@ const path = require('path');
   await shot(win, 'wide-dark');
 
   // Compact view when the window is narrow.
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(430, 780));
-  await win.waitForTimeout(800);
+  // Settings: checking for updates in a dev build reports it couldn't check.
+  await win.click('.nav-item[data-page="settings"]');
+  await win.waitForTimeout(250);
+  await shot(win, 'settings-sweep');
+  await win.waitForTimeout(500);
+  await win.click('#checkBtn');
+  await win.waitForFunction(() => document.getElementById('checkBtn').textContent.includes('check'));
+  await shot(win, 'settings');
+  await win.click('.nav-item[data-page="tasks"]');
+  await win.waitForTimeout(700);
+
+  // Compact view via the toggle.
+  await win.click('#sizeBtn');
+  await win.waitForTimeout(900);
+  const width = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getBounds().width);
+  assert.equal(width, 420);
   assert.ok(await win.locator('.shell.narrow').count());
   await win.click('.chip:has-text("Groceries")');
   await win.waitForTimeout(600);
@@ -99,7 +112,6 @@ const path = require('path');
   win = await app.firstWindow();
   await win.waitForSelector('.panel.current .task');
   assert.deepEqual(await titles(win, '.panel.current .title'), ['Book dentist', 'Bread']);
-  assert.equal(await win.textContent('#navDoneCount'), '2');
   await app.close();
   console.log('e2e ok:', dir);
 })().catch(e => { console.error(e); process.exit(1); });
