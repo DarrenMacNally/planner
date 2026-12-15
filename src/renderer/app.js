@@ -18,7 +18,7 @@
   const NARROW_QUERY       = '(max-width: 760px)'; // below this width, show the compact one-list view
   const PANEL_TEAR_PX      = 150;  // how far you pull a list before it pops off the board
   const PANEL_BODY_GIVE    = .07;  // how much the whole list moves while you pull (0 = stuck, 1 = follows)
-  const PANEL_STRETCH      = .5;   // how far the grabbed spot stretches toward the pointer
+  const PANEL_STRETCH      = .35;  // how far the grabbed spot stretches toward the pointer
   const PANEL_SHIFT_MS     = 460;  // other lists gliding out of the way
   const PANEL_SETTLE_MS    = 420;  // a dropped list settling into its slot
   const PAGE_SWEEP_MS      = 560;  // circular reveal when switching tabs
@@ -226,7 +226,7 @@
     ], { duration: ms(COLLAPSE_MS), easing: EASE_IN_OUT, fill: 'forwards' }).finished.catch(() => {});
   }
   // FLIP: note where elements are, change the layout, then glide each one from old to new spot.
-  function flip(elements, mutate, duration = FLIP_MS) {
+  function flip(elements, mutate, duration = FLIP_MS, easing = EASE_OUT) {
     const first = new Map(elements.map(el => [el, el.getBoundingClientRect()]));
     elements.forEach(el => el.getAnimations().forEach(a => { if (a.id === 'flip') a.cancel(); }));
     mutate();
@@ -235,7 +235,7 @@
       const f = first.get(el), l = el.getBoundingClientRect();
       const dx = f.left - l.left, dy = f.top - l.top;
       if (!dx && !dy) return;
-      const a = el.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], { duration: ms(duration), easing: EASE_OUT });
+      const a = el.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], { duration: ms(duration), easing });
       a.id = 'flip';
     });
   }
@@ -849,11 +849,11 @@
     }
     if (d.phase === 'return') {
       // Spring back home (slightly bouncy), warp relaxing with it.
-      d.pvx = (d.pvx || 0) + ((d.ox - d.px) * 230 - (d.pvx || 0) * 19) * dt;
-      d.pvy = (d.pvy || 0) + ((d.oy - d.py) * 230 - (d.pvy || 0) * 19) * dt;
+      d.pvx = (d.pvx || 0) + ((d.ox - d.px) * 260 - (d.pvx || 0) * 12) * dt;
+      d.pvy = (d.pvy || 0) + ((d.oy - d.py) * 260 - (d.pvy || 0) * 12) * dt;
       d.px += d.pvx * dt; d.py += d.pvy * dt;
       springWarp(d, dt);
-      if (Math.hypot(d.ox - d.px, d.oy - d.py) < .3 && Math.hypot(d.pvx, d.pvy) < 4 && Math.hypot(d.wx, d.wy) < .4) {
+      if (Math.hypot(d.ox - d.px, d.oy - d.py) < .3 && Math.hypot(d.pvx, d.pvy) < 4 && Math.hypot(d.wx, d.wy) < .4 && !d.ghost.getAnimations().length) {
         d.panel.classList.remove('panel-placeholder');
         d.ghost.remove();
         panelReturn = null;
@@ -865,7 +865,7 @@
     d.raf = requestAnimationFrame(panelFrame);
   }
   function springWarp(d, dt) {
-    d.wvx += (-d.wx * 320 - d.wvx * 13) * dt; d.wvy += (-d.wy * 320 - d.wvy * 13) * dt;
+    d.wvx += (-d.wx * 320 - d.wvx * 9) * dt; d.wvy += (-d.wy * 320 - d.wvy * 9) * dt;
     d.wx += d.wvx * dt; d.wy += d.wvy * dt;
   }
   function autoScrollBoard(x) {
@@ -873,14 +873,16 @@
     if (x < br.left + AUTOSCROLL_EDGE_PX) board.scrollLeft -= AUTOSCROLL_MAX_PX * clamp(1 - (x - br.left) / AUTOSCROLL_EDGE_PX, 0, 1);
     else if (x > br.right - AUTOSCROLL_EDGE_PX) board.scrollLeft += AUTOSCROLL_MAX_PX * clamp(1 - (br.right - x) / AUTOSCROLL_EDGE_PX, 0, 1);
   }
-  // Find the slot under the list's centre, using layout positions so gliding lists don't flicker.
+  // The slot follows the pointer: once it's past the middle of another list, that list
+  // slides over (with a little bounce). Layout positions are used so gliding lists don't flicker.
   function shiftPanels(d) {
     const br = board.getBoundingClientRect();
-    const centre = d.px + d.w / 2 - br.left + board.scrollLeft;
+    const x = d.x - br.left + board.scrollLeft;
     const others = [...board.querySelectorAll('.panel')].filter(p => p !== d.panel);
-    const before = others.find(p => centre < p.offsetLeft - board.offsetLeft + p.offsetWidth / 2) || $('addPanel');
+    const before = others.find(p => x < p.offsetLeft - board.offsetLeft + p.offsetWidth / 2) || $('addPanel');
     if (d.panel.nextElementSibling !== before) {
-      flip([...board.querySelectorAll('.panel, .add-panel')].filter(p => p !== d.panel), () => board.insertBefore(d.panel, before), PANEL_SHIFT_MS);
+      flip([...board.querySelectorAll('.panel, .add-panel')].filter(p => p !== d.panel),
+        () => board.insertBefore(d.panel, before), PANEL_SHIFT_MS, 'cubic-bezier(.34,1.45,.6,1)');
     }
   }
 
@@ -891,7 +893,15 @@
     pdrag = null;
     document.body.classList.remove('is-dragging');
     if (d.phase === 'press') return;
-    if (d.phase === 'tension') { d.phase = 'return'; panelReturn = d; return; } // panelFrame carries on
+    if (d.phase === 'tension') {
+      // Snap back with a jiggle; panelFrame springs it home.
+      d.phase = 'return'; panelReturn = d;
+      d.ghost.animate([
+        { scale: '1' }, { scale: '1.03 .97', offset: .25 }, { scale: '.985 1.015', offset: .5 },
+        { scale: '1.006 .994', offset: .75 }, { scale: '1' },
+      ], { duration: ms(560), easing: 'ease-out' });
+      return;
+    }
     cancelAnimationFrame(d.raf);
     landing = true;
     d.ghost.style.filter = '';
