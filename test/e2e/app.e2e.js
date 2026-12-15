@@ -79,9 +79,34 @@ const path = require('path');
   await shot(win, 'wide-dark');
 
   // Compact view when the window is narrow.
+  // Pull a list a little and let go: it springs back.
+  const gHead = await groceries.locator('.panel-head').boundingBox();
+  const grab = { x: gHead.x + gHead.width - 70, y: gHead.y + gHead.height / 2 };
+  await win.mouse.move(grab.x, grab.y);
+  await win.mouse.down();
+  await win.mouse.move(grab.x - 40, grab.y + 10, { steps: 8 });
+  await shot(win, 'panel-tension');
+  await win.mouse.up();
+  await win.waitForTimeout(600);
+  assert.deepEqual(await titles(win, '.panel-name'), ['Tasks', 'Groceries']);
+
+  // Pull it further: it pops off, and dropping it to the left reorders the lists.
+  await win.mouse.move(grab.x, grab.y);
+  await win.mouse.down();
+  await win.mouse.move(grab.x - 120, grab.y + 20, { steps: 12 });
+  await win.mouse.move(grab.x - 330, grab.y + 10, { steps: 20 });
+  await win.waitForTimeout(250);
+  await shot(win, 'panel-free');
+  await win.waitForTimeout(400);
+  await win.mouse.up();
+  await win.waitForTimeout(700);
+  assert.deepEqual(await titles(win, '.panel-name'), ['Groceries', 'Tasks']);
+
   // Settings: checking for updates in a dev build reports it couldn't check.
   await win.click('.nav-item[data-page="settings"]');
-  await win.waitForTimeout(250);
+  await win.waitForTimeout(120);
+  await shot(win, 'sidebar-moving');
+  await win.waitForTimeout(130);
   await shot(win, 'settings-sweep');
   await win.waitForTimeout(500);
   await win.click('#checkBtn');
@@ -103,9 +128,9 @@ const path = require('path');
 
   const saved = JSON.parse(fs.readFileSync(path.join(dir, 'planner-data.json'), 'utf8'));
   assert.equal(saved.theme, 'dark');
-  assert.equal(saved.lists.length, 2);
-  assert.deepEqual(saved.lists[1].tasks.filter(t => !t.done).map(t => t.title), ['Book dentist', 'Bread']);
-  assert.deepEqual(saved.lists[1].tasks.filter(t => t.done).map(t => t.title), ['Oat milk']);
+  assert.deepEqual(saved.lists.map(l => l.name), ['Groceries', 'Tasks']);
+  assert.deepEqual(saved.lists[0].tasks.filter(t => !t.done).map(t => t.title), ['Book dentist', 'Bread']);
+  assert.deepEqual(saved.lists[0].tasks.filter(t => t.done).map(t => t.title), ['Oat milk']);
 
   // Reopen: everything is still there, including the narrow size.
   app = await launch();

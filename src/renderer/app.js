@@ -16,6 +16,10 @@
   const STAGGER_MS         = 22;   // per-row delay for the fade-in on first load
   const STAGGER_MAX_ROWS   = 14;   // rows after this appear together, so long lists don't crawl in
   const NARROW_QUERY       = '(max-width: 760px)'; // below this width, show the compact one-list view
+  const PANEL_TEAR_PX      = 80;   // how far you pull a list before it pops off the board
+  const PANEL_STRETCH      = .3;   // how much the list gives while you pull (0 = stiff, 1 = follows)
+  const PANEL_SHIFT_MS     = 460;  // other lists gliding out of the way
+  const PANEL_SETTLE_MS    = 420;  // a dropped list settling into its slot
   const PAGE_SWEEP_MS      = 560;  // circular reveal when switching tabs
   const POP_MS             = 460;  // each card's jelly pop
   const WAVE_MS_PER_PX     = .32;  // cards further from the clicked tab pop a little later
@@ -221,7 +225,7 @@
     ], { duration: ms(COLLAPSE_MS), easing: EASE_IN_OUT, fill: 'forwards' }).finished.catch(() => {});
   }
   // FLIP: note where elements are, change the layout, then glide each one from old to new spot.
-  function flip(elements, mutate) {
+  function flip(elements, mutate, duration = FLIP_MS) {
     const first = new Map(elements.map(el => [el, el.getBoundingClientRect()]));
     elements.forEach(el => el.getAnimations().forEach(a => { if (a.id === 'flip') a.cancel(); }));
     mutate();
@@ -230,7 +234,7 @@
       const f = first.get(el), l = el.getBoundingClientRect();
       const dx = f.left - l.left, dy = f.top - l.top;
       if (!dx && !dy) return;
-      const a = el.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], { duration: ms(FLIP_MS), easing: EASE_OUT });
+      const a = el.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], { duration: ms(duration), easing: EASE_OUT });
       a.id = 'flip';
     });
   }
@@ -471,12 +475,7 @@
     });
   }
   function moveIndicators(instant) {
-    const n = navItems.find(b => b.classList.contains('active'));
-    if (n) {
-      if (instant) navPill.classList.add('no-transition');
-      navPill.style.transform = `translateY(${n.offsetTop}px)`;
-      if (instant) { void navPill.offsetWidth; navPill.classList.remove('no-transition'); }
-    }
+    liquid.moveTo(navItems.find(b => b.classList.contains('active')), instant);
     const t = tabs.find(b => b.classList.contains('active'));
     if (t && t.offsetWidth) {
       const inset = 12;
@@ -525,8 +524,7 @@
     if (!act || !menuFor) return;
     const id = menuFor.listId;
     closeMenu();
-    if (act.dataset.act === 'rename') renameList(id);
-    else if (act.dataset.act === 'delete') deleteList(id);
+    if (act.dataset.act === 'delete') deleteList(id);
   });
   addEventListener('pointerdown', e => { if (menuFor && !menu.contains(e.target) && !e.target.closest('.more')) closeMenu(); }, true);
   addEventListener('keydown', e => { if (e.key === 'Escape') closeMenu(); });
@@ -564,6 +562,8 @@
   });
   board.addEventListener('click', e => {
     if (e.target.closest('#addPanel')) { addList(); return; }
+    const name = e.target.closest('.panel-name');
+    if (name) { if (!name.classList.contains('editing')) renameList(name.closest('.panel').dataset.list); return; }
     const more = e.target.closest('.more');
     if (more) { menuFor && menuFor.btn === more ? closeMenu() : openMenu(more, more.closest('.panel').dataset.list); return; }
     const li = e.target.closest('.task');
@@ -572,8 +572,6 @@
     else if (e.target.closest('.del')) deleteTask(li);
   });
   board.addEventListener('dblclick', e => {
-    const name = e.target.closest('.panel-name');
-    if (name && !name.classList.contains('editing')) { renameList(name.closest('.panel').dataset.list); return; }
     const li = e.target.closest('.task');
     if (li && !e.target.closest('button')) startTaskEdit(li);
   });
@@ -745,6 +743,169 @@
     });
     save();
   }
+
+  // ===================== Dragging a whole list =====================
+  // Press on a list's empty space and pull. It stretches toward the pointer with some
+  // resistance, then pops off the board and follows freely. Other lists glide aside to
+  // make room. Let go and it settles into the gap (back where it started if you didn't move it).
+  let pdrag = null;
+  const NOT_PANEL_GRAB = '.task, .panel-name, .more, .composer, button, input';
+
+  board.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || landing || pdrag || shell.classList.contains('narrow')) return;
+    if (e.target.closest(NOT_PANEL_GRAB)) return;
+    const panel = e.target.closest('.panel');
+    if (!panel) return;
+    e.preventDefault();
+    pdrag = { panel, pointerId: e.pointerId, sx: e.clientX, sy: e.clientY, x: e.clientX, y: e.clientY, phase: 'press' };
+  });
+  addEventListener('pointermove', e => {
+    if (!pdrag || e.pointerId !== pdrag.pointerId) return;
+    pdrag.x = e.clientX; pdrag.y = e.clientY;
+    const dx = pdrag.x - pdrag.sx, dy = pdrag.y - pdrag.sy, d = Math.hypot(dx, dy);
+    if (pdrag.phase === 'press' && d > DRAG_THRESHOLD_PX) {
+      pdrag.phase = 'tension';
+      closeMenu();
+      pdrag.panel.classList.add('lifting');
+      document.body.classList.add('is-dragging');
+    }
+    if (pdrag.phase === 'tension') {
+      if (d >= PANEL_TEAR_PX) popPanel();
+      else {
+        // Rubber band: gives a little, stretches slightly along the pull.
+        const t = d / PANEL_TEAR_PX;
+        const pull = d * PANEL_STRETCH * (1 - t * .35);
+        const ux = d ? dx / d : 0, uy = d ? dy / d : 0;
+        pdrag.panel.style.transform = `translate(${ux * pull}px, ${uy * pull}px) scale(${1 + Math.abs(ux) * t * .02}, ${1 + Math.abs(uy) * t * .02})`;
+      }
+    }
+  });
+  addEventListener('pointerup', endPanelDrag);
+  addEventListener('pointercancel', endPanelDrag);
+
+  function popPanel() {
+    const { panel } = pdrag;
+    const pulled = panel.getBoundingClientRect();
+    panel.style.transform = '';
+    const r = panel.getBoundingClientRect();
+    const ghost = panel.cloneNode(true);
+    ghost.classList.remove('lifting');
+    ghost.classList.add('panel-ghost');
+    ghost.style.width = r.width + 'px';
+    ghost.style.height = r.height + 'px';
+    document.body.appendChild(ghost);
+    panel.classList.remove('lifting');
+    panel.classList.add('panel-placeholder');
+    Object.assign(pdrag, {
+      phase: 'free', ghost, w: r.width, h: r.height,
+      offX: pdrag.sx - r.left, offY: pdrag.sy - r.top,
+      px: pulled.left, py: pulled.top, vx: 0,
+    });
+    ghost.style.transform = `translate(${pdrag.px}px, ${pdrag.py}px)`;
+    // The "pop": a quick jelly bounce as it comes free.
+    ghost.animate([{ scale: '1' }, { scale: '1.05 1.04', offset: .4 }, { scale: '1.025' }],
+      { duration: ms(360), easing: 'cubic-bezier(.33,.9,.45,1)', fill: 'forwards' });
+    pdrag.raf = requestAnimationFrame(followPanel);
+  }
+
+  function followPanel() {
+    if (!pdrag || pdrag.phase !== 'free') return;
+    const d = pdrag;
+    const tx = d.x - d.offX, ty = d.y - d.offY;
+    const nx = d.px + (tx - d.px) * .32, ny = d.py + (ty - d.py) * .32; // soft follow
+    d.vx = d.vx * .7 + (nx - d.px) * .3;
+    d.px = nx; d.py = ny;
+    d.ghost.style.transform = `translate(${d.px}px, ${d.py}px) rotate(${clamp(d.vx * .25, -2.5, 2.5)}deg)`;
+
+    // Horizontal auto-scroll near the board's edges.
+    const br = board.getBoundingClientRect();
+    if (d.x < br.left + AUTOSCROLL_EDGE_PX) board.scrollLeft -= AUTOSCROLL_MAX_PX * clamp(1 - (d.x - br.left) / AUTOSCROLL_EDGE_PX, 0, 1);
+    else if (d.x > br.right - AUTOSCROLL_EDGE_PX) board.scrollLeft += AUTOSCROLL_MAX_PX * clamp(1 - (br.right - d.x) / AUTOSCROLL_EDGE_PX, 0, 1);
+
+    // Find the slot under the list's centre, using layout positions so gliding lists don't flicker.
+    const centre = d.px + d.w / 2 - br.left + board.scrollLeft;
+    const others = [...board.querySelectorAll('.panel')].filter(p => p !== d.panel);
+    const before = others.find(p => centre < p.offsetLeft - board.offsetLeft + p.offsetWidth / 2) || $('addPanel');
+    if (d.panel.nextElementSibling !== before) {
+      flip([...board.querySelectorAll('.panel, .add-panel')].filter(p => p !== d.panel), () => board.insertBefore(d.panel, before), PANEL_SHIFT_MS);
+    }
+    d.raf = requestAnimationFrame(followPanel);
+  }
+
+  async function endPanelDrag(e) {
+    if (!pdrag || e.pointerId !== pdrag.pointerId) return;
+    const d = pdrag;
+    pdrag = null;
+    cancelAnimationFrame(d.raf);
+    document.body.classList.remove('is-dragging');
+    if (d.phase === 'tension') {
+      // Not pulled far enough: spring back.
+      const from = d.panel.style.transform;
+      d.panel.style.transform = '';
+      await d.panel.animate([{ transform: from }, { transform: 'none' }],
+        { duration: ms(480), easing: 'cubic-bezier(.34,1.56,.64,1)' }).finished.catch(() => {});
+      d.panel.classList.remove('lifting');
+      return;
+    }
+    if (d.phase !== 'free') return;
+    landing = true;
+    const r = d.panel.getBoundingClientRect();
+    d.ghost.getAnimations().forEach(a => a.commitStyles && a.commitStyles());
+    d.ghost.getAnimations().forEach(a => a.cancel());
+    await d.ghost.animate([
+      { transform: d.ghost.style.transform, scale: d.ghost.style.scale || '1.025' },
+      { transform: `translate(${r.left}px, ${r.top}px)`, scale: '.99 1.01', offset: .75 },
+      { transform: `translate(${r.left}px, ${r.top}px)`, scale: '1' },
+    ], { duration: ms(PANEL_SETTLE_MS), easing: EASE_OUT, fill: 'forwards' }).finished.catch(() => {});
+    d.panel.classList.remove('panel-placeholder');
+    d.ghost.remove();
+    const order = [...board.querySelectorAll('.panel')].map(p => p.dataset.list);
+    state.lists.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+    save();
+    renderChips();
+    landing = false;
+  }
+
+  // ===================== Liquid sidebar =====================
+  // The sidebar's right edge bulges around the selected tab. Moving between tabs, the
+  // bulge flows along the edge on a spring: it stretches while moving and wobbles to rest.
+  const liquid = (() => {
+    const sidebar = $('sidebar'), fill = $('sidebarFill'), edge = $('sidebarEdge');
+    const BULGE = 11, SPREAD = 46;
+    let y = null, v = 0, target = 0, amp = BULGE, ampV = 0, raf = 0, navTop = 0;
+    function draw() {
+      const W = sidebar.offsetWidth, H = sidebar.offsetHeight;
+      const s = SPREAD + Math.min(Math.abs(v) * .05, 34);      // longer while moving
+      const a = Math.max(0, amp);
+      const e = `M${W},0 L${W},${y - s} C${W},${y - s * .45} ${W + a},${y - s * .55} ${W + a},${y} ` +
+                `C${W + a},${y + s * .55} ${W},${y + s * .45} ${W},${y + s} L${W},${H}`;
+      edge.setAttribute('d', e);
+      fill.setAttribute('d', `M0,0 L${W},0 ` + e.slice(e.indexOf('L')) + ` L0,${H} Z`);
+      navPill.style.transform = `translateY(${y - navTop - 22}px) scale(${1 - Math.min(Math.abs(v) * .00012, .08)}, ${1 + Math.min(Math.abs(v) * .0004, .22)})`;
+    }
+    function step() {
+      const dt = 1 / 60;
+      // Position spring (slightly under-damped for a liquid settle).
+      v += ((target - y) * 210 - v * 20) * dt;
+      y += v * dt;
+      // The bulge flattens a little while moving, then wobbles back.
+      ampV += ((BULGE - Math.min(Math.abs(v) * .012, 6) - amp) * 260 - ampV * 14) * dt;
+      amp += ampV * dt;
+      draw();
+      if (Math.abs(target - y) < .1 && Math.abs(v) < .5 && Math.abs(BULGE - amp) < .05 && Math.abs(ampV) < .5) { y = target; v = 0; amp = BULGE; draw(); raf = 0; return; }
+      raf = requestAnimationFrame(step);
+    }
+    return {
+      moveTo(item, instant) {
+        if (!item || !item.offsetParent) return;
+        navTop = item.closest('.nav').offsetTop;
+        target = item.offsetTop + item.offsetHeight / 2 + navTop;
+        if (y === null || instant || reducedMotion) { y = target; v = 0; amp = BULGE; draw(); return; }
+        ampV -= 40; // a little squash as it leaves
+        if (!raf) raf = requestAnimationFrame(step);
+      },
+    };
+  })();
 
   // ===================== Settings: updates =====================
   const checkBtn = $('checkBtn');
