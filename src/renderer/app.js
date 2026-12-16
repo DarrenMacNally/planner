@@ -334,7 +334,7 @@
   }
 
   // Inline editing for task titles and list names.
-  function editText(el, { onCommit, onDone, at }) {
+  function editText(el, { onCommit, onDone, onEmpty, at }) {
     const original = el.textContent;
     el.classList.add('editing');
     try { el.contentEditable = 'plaintext-only'; } catch (e) { el.contentEditable = 'true'; }
@@ -354,7 +354,8 @@
       el.classList.remove('editing');
       el.scrollLeft = 0;
       const text = el.textContent.replace(/\s+/g, ' ').trim();
-      if (!text) el.textContent = original;
+      if (!text && onEmpty) { el.textContent = ''; if (original) onCommit(''); onEmpty(); }
+      else if (!text) el.textContent = original;
       else { el.textContent = text; if (text !== original) onCommit(text); }
       if (onDone) onDone();
     }, { once: true });
@@ -363,17 +364,13 @@
   function startTaskEdit(li, at) {
     if (li.classList.contains('leaving') || li.classList.contains('editing')) return;
     li.classList.add('editing');
-    const title = li.querySelector('.title');
+    const title = li.querySelector('.title'), original = title.textContent;
     // Delete with the cursor at the end of the words removes the picture, as if it were next on the line.
     const onDel = e => {
       // Backspace on an empty task with no picture removes the task (Ctrl+Z brings it back).
       if (e.key === 'Backspace' && !title.textContent.trim() && !li.classList.contains('has-pic')) {
         e.preventDefault();
-        const loc = taskLoc(li.dataset.id);
-        if (!loc) return;
-        pushUndo({ kind: 'delete', listId: loc.list.id, index: loc.list.tasks.indexOf(loc.task), task: loc.task });
         title.blur();
-        deleteTask(li);
         return;
       }
       if (e.key !== 'Delete' || !li.classList.contains('has-pic')) return;
@@ -390,6 +387,13 @@
       at,
       onCommit(text) { const loc = taskLoc(li.dataset.id); if (loc) { loc.task.title = text; save(); } },
       onDone() { li.classList.remove('editing'); },
+      // Left with no words and no picture: the task goes (Ctrl+Z brings it back, words and all).
+      onEmpty() {
+        const loc = taskLoc(li.dataset.id);
+        if (!loc || loc.task.image) return;
+        pushUndo({ kind: 'delete', listId: loc.list.id, index: loc.list.tasks.indexOf(loc.task), task: { ...loc.task, title: original } });
+        deleteTask(li);
+      },
     });
   }
 
