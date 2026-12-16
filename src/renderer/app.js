@@ -23,6 +23,9 @@
   const BIN_HIT_PX         = 86;   // let go within this distance of the bin's centre to delete
   const BIN_REACH_PX       = 200;  // the lid starts lifting this far outside that
   const BIN_GROW           = .3;   // how much the bin swells when something is over it
+  const ZOOM_MIN           = .75;  // Ctrl+scroll zoom range
+  const ZOOM_MAX           = 1.5;
+  const ZOOM_STEP          = .05;  // per notch of the wheel
   const BIN_BOTTOM_PX      = 26;   // bin's gap from the bottom of the window
   const BIN_SLAM_MS        = 170;  // the lid falling shut once the item is gone
   const SWALLOW_MS         = 380;  // being sucked into the bin (plus a little more for bigger things)
@@ -96,7 +99,7 @@
       activeListId: lists.some(l => l.id === s.activeListId) ? s.activeListId : (lists[0] ? lists[0].id : null),
       notes,
       activeNoteId: notes.some(n => n.id === s.activeNoteId) ? s.activeNoteId : (notes[0] ? notes[0].id : null),
-      ui: { ...ui, page: ['done', 'notes'].includes(ui.page) ? ui.page : 'tasks' },
+      ui: { ...ui, page: ['done', 'notes'].includes(ui.page) ? ui.page : 'tasks', zoom: clamp(+ui.zoom || 1, ZOOM_MIN, ZOOM_MAX) },
     };
   }
 
@@ -1474,7 +1477,37 @@
     });
   }
 
+  // ===================== Zoom (Ctrl + scroll wheel) =====================
+  // Scales everything. In the app this is the window's own page zoom, so the layout
+  // re-fits as if the window had changed size: lists wrap or go compact when they no
+  // longer fit. Eases to each new size rather than jumping.
+  const zoom = (() => {
+    let shown = state.ui.zoom, target = shown, raf = 0, saveTimer = 0;
+    const apply = z => {
+      if (desktop && desktop.setZoom) desktop.setZoom(z);
+      else { root.style.zoom = z; dispatchEvent(new Event('resize')); } // browser preview
+    };
+    const step = () => {
+      shown += (target - shown) * .3;
+      if (Math.abs(target - shown) < .002) shown = target;
+      apply(shown);
+      raf = shown === target ? 0 : requestAnimationFrame(step);
+    };
+    addEventListener('wheel', e => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      target = clamp(Math.round((target + (e.deltaY < 0 ? ZOOM_STEP : -ZOOM_STEP)) * 100) / 100, ZOOM_MIN, ZOOM_MAX);
+      state.ui.zoom = target;
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(save, 400);
+      if (!raf && !reducedMotion) raf = requestAnimationFrame(step);
+      else if (reducedMotion) { shown = target; apply(shown); }
+    }, { passive: false });
+    return { init() { if (shown !== 1) apply(shown); } };
+  })();
+
   // ===================== Boot =====================
+  zoom.init();
   applyWidth();
   renderBoard(true);
   renderNotes();

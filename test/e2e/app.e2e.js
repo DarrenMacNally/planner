@@ -193,6 +193,20 @@ const path = require('path');
   await win.click('.nav-item[data-page="tasks"]');
   await win.waitForTimeout(700);
 
+  // Ctrl+scroll zooms everything, within 75%..150%.
+  const zoomBy = async (notches) => {
+    await win.mouse.move(700, 400);
+    await win.keyboard.down('Control');
+    for (let i = 0; i < Math.abs(notches); i++) { await win.mouse.wheel(0, notches > 0 ? -100 : 100); await win.waitForTimeout(30); }
+    await win.keyboard.up('Control');
+    await win.waitForTimeout(700);
+    return app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getZoomFactor());
+  };
+  assert.ok(Math.abs(await zoomBy(14) - 1.5) < .01);
+  await shot(win, 'zoom-150');
+  assert.ok(Math.abs(await zoomBy(-20) - .75) < .01);
+  assert.ok(Math.abs(await zoomBy(5) - 1) < .01);
+
   // Compact view via the toggle.
   await win.click('#sizeBtn');
   await win.waitForTimeout(900);
