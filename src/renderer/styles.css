@@ -395,7 +395,7 @@ h1 > .wipe-out { -webkit-mask-image: linear-gradient(90deg, transparent 33%, #00
   position: fixed; left: 0; top: 0; z-index: 101; pointer-events: none;
   width: 58px; height: 58px; border-radius: 50%; display: grid; place-items: center;
   background: var(--panel); box-shadow: var(--panel-shadow), var(--shadow); color: var(--muted);
-  transform: scale(0); transition: color .2s;
+  transform: scale(0); transition: color .2s; overflow: hidden; /* shredded strips fall out of sight at the edge */
 }
 .bin svg { grid-area: 1 / 1; width: 24px; height: 24px; overflow: visible; transform-origin: 50% 90%; }
 .bin .shredder, .bin.shred .can { display: none; }

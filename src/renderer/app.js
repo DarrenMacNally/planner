@@ -33,6 +33,7 @@
   const ZOOM_MAX           = 1.5;
   const ZOOM_STEP          = .05;  // per notch of the wheel
   const BIN_BOTTOM_PX      = 26;   // bin's gap from the bottom of the window
+  const SHRED_STRIP_MS     = 1000; // one paper strip feeding out and falling through the shredder
   const BIN_SLAM_MS        = 170;  // the lid falling shut once the item is gone
   const SWALLOW_MS         = 380;  // being sucked into the bin (plus a little more for bigger things)
   const RESTORE_GLOW_MS    = 1500; // soft red glow on something Ctrl+Z brought back from the bin
@@ -1101,7 +1102,7 @@
   const bin = (() => {
     const zone = $('binZone'), btn = $('bin');
     let lid = btn.querySelector('.can .lid'), icon = btn.querySelector('.can');
-    let shown = false, open = 0, shred = false;
+    let shown = false, open = 0, shred = false, gen = 0;
     // Bin: the lid tips open. Shredder: the paper strips feed out.
     const lidAt = o => shred ? 'none'
       : `translate(${-1.2 * o}px, ${-2.6 * o}px) rotate(${-32 * o}deg)`;
@@ -1125,6 +1126,7 @@
       show(mode = 'bin') {
         if (shown) return;
         shown = true;
+        gen++;
         shred = mode === 'shred';
         btn.classList.toggle('shred', shred);
         icon = btn.querySelector(shred ? '.shredder' : '.can');
@@ -1158,18 +1160,25 @@
       centre,
       radius: () => btn.getBoundingClientRect().width / 2,
       get shredding() { return shred; },
-      // Shredder at work: its strips (normally just peeking out under the slot) feed out
-      // in turn and drop away, staying inside the icon, until it's done.
+      // Shredder at work: its strips (normally just peeking out under the slot) feed out in
+      // turn, then drop all the way down through the button, cut off by its round edge.
       shredStart() {
         if (!shred) return;
         lid.querySelectorAll('path').forEach((el, i) => el.animate([
-          { transform: 'translateY(0) scaleY(1)', opacity: 1 },
-          { transform: 'translateY(0) scaleY(4.2)', opacity: 1, offset: .55 },
-          { transform: 'translateY(2px) scaleY(4.2)', opacity: .9, offset: .75 },
-          { transform: 'translateY(4px) scaleY(4.2)', opacity: 0 },
-        ], { duration: ms(440), delay: ms(i * 95), iterations: Infinity, easing: 'cubic-bezier(.45,0,.75,1)', id: 'shred' }));
+          { transform: 'translateY(0px) scaleY(1)', easing: 'cubic-bezier(.3,0,.4,1)' },
+          { transform: 'translateY(0px) scaleY(4.2)', offset: .35, easing: 'cubic-bezier(.5,0,.9,.5)' },
+          { transform: 'translateY(34px) scaleY(4.2)' },
+        ], { duration: ms(SHRED_STRIP_MS), delay: ms(i * SHRED_STRIP_MS * .18), iterations: Infinity, id: 'shred' }));
       },
-      shredStop() { lid.querySelectorAll('path').forEach(el => el.getAnimations().forEach(a => { if (a.id === 'shred') a.cancel(); })); },
+      // Let each strip finish falling, then new ones peek back out. Resolves when done.
+      shredStop() {
+        const anims = [...lid.querySelectorAll('path')].flatMap(el => el.getAnimations().filter(a => a.id === 'shred'));
+        anims.forEach(a => a.effect.updateTiming({ iterations: (a.effect.getComputedTiming().currentIteration || 0) + 1 }));
+        return Promise.all(anims.map(a => a.finished.catch(() => {}))).then(() => {
+          lid.querySelectorAll('path').forEach(el => el.animate([{ transform: 'scaleY(0)' }, { transform: 'scaleY(1)' }], { duration: ms(240), easing: EASE_OUT }));
+        });
+      },
+      get gen() { return gen; },
       get open() { return shown ? open : 0; },
       // A last swell as it draws something in.
       inhale() {
@@ -1257,11 +1266,13 @@
         p.el.style.opacity = a.toFixed(3);
       }
       if (t < 1) { requestAnimationFrame(step); return; }
-      bin.shredStop();
       tiles.forEach(p => p.el.remove());
       landing = false;
       swallowing = false;
-      bin.close().then(() => bin.hide(560));
+      // The shredder finishes shredding first; the bin shuts straight away.
+      const g = bin.gen;
+      const finish = () => { if (bin.gen === g) bin.close().then(() => { if (bin.gen === g) bin.hide(560); }); };
+      if (bin.shredding) bin.shredStop().then(finish); else finish();
     };
     step(performance.now());
     requestAnimationFrame(step);
