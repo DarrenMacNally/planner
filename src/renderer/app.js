@@ -20,7 +20,7 @@
   const NARROW_QUERY       = '(max-width: 760px)'; // below this width, show the compact one-list view
   const PANEL_TEAR_PX      = 150;  // how far you pull a list before it pops off the board
   const TASK_TEAR_PX       = 110;  // same for a task
-  const UNDO_LIMIT         = 50;   // how many moves Ctrl+Z remembers
+  const UNDO_LIMIT         = 1;    // Ctrl+Z undoes the last action only
   const ROW_GAP_PX         = 44;   // space between rows of lists in a tall window
   const TAB_TEAR_PX        = 70;   // how far a note tab stretches before it pops free
   const BIN_HIT_PX         = 129;  // let go within this distance of the bin's centre to delete
@@ -270,10 +270,11 @@
   }
 
   // ===================== Task actions =====================
-  function addTask(listId, title) {
+  function addTask(listId, title, image) {
     const list = listById(listId);
     if (!list) return;
     const task = normalizeTask({ title });
+    if (image) task.image = image;
     list.tasks.push(task);
     save();
     const panel = panelFor(listId);
@@ -1530,6 +1531,20 @@
       if (!file) return;
       const a = document.activeElement;
       if (a && a.closest && a.closest('.note-editor')) return;
+      // In a list's new-task box: a new task with the picture (and any words typed so far).
+      const form = a && a.closest && a.closest('.composer');
+      if (form) {
+        e.preventDefault();
+        if (file.size > MAX) { jiggle(form, 'x'); return; }
+        const meta = await add(file);
+        if (!meta) return;
+        const input = form.querySelector('input');
+        const title = input.value.replace(/\s+/g, ' ').trim();
+        input.value = '';
+        form.classList.remove('has-text');
+        addTask(form.closest('.panel').dataset.list, title, meta);
+        return;
+      }
       const li = (a && a.closest && a.closest('.task')) || document.querySelector('.task:hover');
       if (!li || li.classList.contains('leaving') || !taskLoc(li.dataset.id)) return;
       e.preventDefault();

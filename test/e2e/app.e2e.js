@@ -70,6 +70,12 @@ const path = require('path');
   assert.deepEqual(await titles(win, '.panel[data-list="L1"] .title'), ['Renew car insurance']);
   assert.deepEqual(await groceries.locator('.title').allTextContents(), ['Oat milk', 'Book dentist', 'Bread']);
   await shot(win, 'wide-light');
+  // Ctrl+Z sends the dragged task home.
+  await win.click('#pageTitle');
+  await win.keyboard.press('Control+z');
+  await win.waitForTimeout(800);
+  assert.deepEqual(await titles(win, '.panel[data-list="L1"] .title'), ['Book dentist', 'Renew car insurance']);
+  assert.deepEqual(await groceries.locator('.title').allTextContents(), ['Oat milk', 'Bread']);
 
   // Complete one, then look at Completed.
   await groceries.locator('.task', { hasText: 'Oat milk' }).locator('.check').click();
@@ -121,13 +127,14 @@ const path = require('path');
   await win.waitForTimeout(1400);
   assert.deepEqual(await titles(win, '.panel-name'), ['Groceries', 'Tasks']);
 
-  // Ctrl+Z puts the lists back, then sends the dragged task home.
+  // Ctrl+Z puts the lists back. Only the last action can be undone, so a second press does nothing.
   await win.click('#pageTitle');
   await win.keyboard.press('Control+z');
   await win.waitForTimeout(700);
   assert.deepEqual(await titles(win, '.panel-name'), ['Tasks', 'Groceries']);
   await win.keyboard.press('Control+z');
   await win.waitForTimeout(800);
+  assert.deepEqual(await titles(win, '.panel-name'), ['Tasks', 'Groceries']);
   assert.deepEqual(await titles(win, '.panel[data-list="L1"] .title'), ['Book dentist', 'Renew car insurance']);
   assert.deepEqual(await groceries.locator('.title').allTextContents(), ['Bread']);
 
