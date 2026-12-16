@@ -13,5 +13,6 @@ contextBridge.exposeInMainWorld('plannerDesktop', {
   saveImage: (id, ext, bytes, thumb) => ipcRenderer.invoke('planner:image-save', { id, ext, bytes, thumb }),
   pruneImages: keep => ipcRenderer.invoke('planner:image-prune', keep),
   setZoom: factor => webFrame.setZoomFactor(factor),
+  onWindowResize: fn => ipcRenderer.on('planner:window-resize', (_e, phase, info) => fn(phase, info)),
   onUpdateStatus: fn => ipcRenderer.on('planner:update-status', (_e, s) => fn(s)),
 });

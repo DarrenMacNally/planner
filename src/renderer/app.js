@@ -574,7 +574,9 @@
   // in a browser (preview) it switches the layout without resizing.
   const narrowMq = matchMedia(NARROW_QUERY);
   let forceCompact = false;
+  let winAnim = null; // the desktop window is gliding between compact and full
   function applyWidth() {
+    if (winAnim) return;
     shell.classList.toggle('narrow', narrowMq.matches || forceCompact);
     moveIndicators(true);
   }
@@ -584,7 +586,26 @@
     else { forceCompact = toCompact; applyWidth(); }
   });
   narrowMq.addEventListener('change', applyWidth);
-  addEventListener('resize', () => moveIndicators(true));
+  addEventListener('resize', () => { if (!winAnim) moveIndicators(true); });
+  // Compact/full in the app: lay out at the final width once, then let the window edge
+  // slide over it. Nothing re-flows while the window moves.
+  if (desktop && desktop.onWindowResize) desktop.onWindowResize((phase, info) => {
+    if (phase === 'start') {
+      const z = state.ui.zoom || 1;
+      const w = Math.round(innerWidth + (info.to - info.from) / z);
+      winAnim = info;
+      root.style.overflow = 'hidden';
+      document.body.style.width = w + 'px';
+      shell.classList.toggle('narrow', info.compact);
+      moveIndicators(true);
+      return;
+    }
+    winAnim = null;
+    document.body.style.width = '';
+    root.style.overflow = '';
+    applyWidth();
+    relayout();
+  });
 
   // Tall window (taller than wide): lists wrap into rows instead of scrolling sideways.
   // When a resize moves lists to another row (or back), they glide to their new spots.
@@ -596,6 +617,7 @@
   let layoutRaf = 0;
   function relayout() {
     layoutRaf = 0;
+    if (winAnim) return;
     shell.classList.toggle('tall', innerHeight > innerWidth);
     if (pdrag || settling || shell.classList.contains('narrow')) { readBoardPos(); return; }
     board.querySelectorAll('.panel, .add-panel').forEach(el => {

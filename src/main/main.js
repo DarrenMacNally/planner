@@ -93,15 +93,23 @@ if (!app.requestSingleInstanceLock()) {
     if (compact && from.width > COMPACT_WIDTH + 100) lastFullWidth = from.width;
     const area = screen.getDisplayMatching(from).workArea;
     const toWidth = compact ? COMPACT_WIDTH : Math.min(lastFullWidth, area.x + area.width - from.x);
-    clearInterval(resizeTimer);
-    const start = Date.now();
+    clearTimeout(resizeTimer);
+    // The page lays itself out at the final width first, so while the window glides it
+    // only uncovers or covers what's already drawn: no re-layout on every frame.
+    win.webContents.send('planner:window-resize', 'start', { from: from.width, to: toWidth, compact: !!compact });
     const ease = t => 1 - Math.pow(1 - t, 3);
-    resizeTimer = setInterval(() => {
-      if (!win || win.isDestroyed()) return clearInterval(resizeTimer);
-      const t = Math.min(1, (Date.now() - start) / RESIZE_MS);
-      win.setBounds({ x: from.x, y: from.y, height: from.height, width: Math.round(from.width + (toWidth - from.width) * ease(t)) });
-      if (t === 1) clearInterval(resizeTimer);
-    }, 1000 / 60);
+    let start = 0;
+    const frame = () => {
+      if (!win || win.isDestroyed()) return;
+      const now = performance.now();
+      if (!start) start = now;
+      const t = Math.min(1, (now - start) / RESIZE_MS);
+      const width = Math.round(from.width + (toWidth - from.width) * ease(t));
+      if (width !== win.getBounds().width) win.setBounds({ x: from.x, y: from.y, height: from.height, width });
+      if (t < 1) resizeTimer = setTimeout(frame, 1000 / 120);
+      else win.webContents.send('planner:window-resize', 'end', { compact: !!compact });
+    };
+    resizeTimer = setTimeout(frame, 40);
   });
 
   // ---- Data IPC ----
