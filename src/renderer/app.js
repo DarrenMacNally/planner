@@ -2067,7 +2067,9 @@
     const inMark = upTo(r.startContainer, 'mark');
     if (hlMode === !!inMark) return;
     e.preventDefault();
-    const t = document.createTextNode(e.data);
+    // A space we place ourselves is a hard space, or the browser would hide it (and then
+    // slip the cursor back inside the highlight).
+    const t = document.createTextNode(e.data.replace(/ /g, '\u00A0'));
     if (hlMode) { const m = document.createElement('mark'); m.appendChild(t); r.insertNode(m); }
     else { r.insertNode(t); const tr = document.createRange(); tr.selectNode(t); unmarkPart(inMark, tr); }
     const nr = document.createRange(); nr.setStart(t, t.length); nr.collapse(true);
