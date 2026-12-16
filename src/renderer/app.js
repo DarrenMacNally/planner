@@ -366,6 +366,16 @@
     const title = li.querySelector('.title');
     // Delete with the cursor at the end of the words removes the picture, as if it were next on the line.
     const onDel = e => {
+      // Backspace on an empty task with no picture removes the task (Ctrl+Z brings it back).
+      if (e.key === 'Backspace' && !title.textContent.trim() && !li.classList.contains('has-pic')) {
+        e.preventDefault();
+        const loc = taskLoc(li.dataset.id);
+        if (!loc) return;
+        pushUndo({ kind: 'delete', listId: loc.list.id, index: loc.list.tasks.indexOf(loc.task), task: loc.task });
+        title.blur();
+        deleteTask(li);
+        return;
+      }
       if (e.key !== 'Delete' || !li.classList.contains('has-pic')) return;
       const sel = getSelection();
       if (!sel.isCollapsed || !sel.rangeCount) return;
