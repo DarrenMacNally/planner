@@ -23,6 +23,9 @@
   const BIN_HIT_PX         = 86;   // let go within this distance of the bin's centre to delete
   const BIN_REACH_PX       = 200;  // the lid starts lifting this far outside that
   const BIN_GROW           = .3;   // how much the bin swells when something is over it
+  const PANEL_W_DEFAULT    = 360;  // list width (Settings), in px
+  const PANEL_W_MIN        = 240;
+  const PANEL_W_MAX        = 640;
   const ZOOM_MIN           = .75;  // Ctrl+scroll zoom range
   const ZOOM_MAX           = 1.5;
   const ZOOM_STEP          = .05;  // per notch of the wheel
@@ -99,7 +102,8 @@
       activeListId: lists.some(l => l.id === s.activeListId) ? s.activeListId : (lists[0] ? lists[0].id : null),
       notes,
       activeNoteId: notes.some(n => n.id === s.activeNoteId) ? s.activeNoteId : (notes[0] ? notes[0].id : null),
-      ui: { ...ui, page: ['done', 'notes'].includes(ui.page) ? ui.page : 'tasks', zoom: clamp(+ui.zoom || 1, ZOOM_MIN, ZOOM_MAX) },
+      ui: { ...ui, page: ['done', 'notes'].includes(ui.page) ? ui.page : 'tasks', zoom: clamp(+ui.zoom || 1, ZOOM_MIN, ZOOM_MAX),
+        panelWidth: clamp(Math.round(+ui.panelWidth || PANEL_W_DEFAULT), PANEL_W_MIN, PANEL_W_MAX) },
     };
   }
 
@@ -1476,6 +1480,23 @@
       setTimeout(() => setCheck(CHECK_LABEL), 2000);
     });
   }
+
+  // ===================== Settings: list width =====================
+  const widthInput = $('panelWidth');
+  const applyPanelWidth = () => root.style.setProperty('--panel-w', state.ui.panelWidth + 'px');
+  widthInput.value = state.ui.panelWidth;
+  applyPanelWidth();
+  function commitWidth() {
+    const v = Math.round(+widthInput.value);
+    if (!v) { widthInput.value = state.ui.panelWidth; return; }
+    state.ui.panelWidth = clamp(v, PANEL_W_MIN, PANEL_W_MAX);
+    widthInput.value = state.ui.panelWidth;
+    applyPanelWidth();
+    save();
+    setTimeout(() => dispatchEvent(new Event('resize')), 480); // tall windows: re-wrap the rows
+  }
+  widthInput.addEventListener('change', commitWidth);
+  widthInput.addEventListener('keydown', e => { if (e.key === 'Enter') widthInput.blur(); });
 
   // ===================== Zoom (Ctrl + scroll wheel) =====================
   // Scales everything. In the app this is the window's own page zoom, so the layout

@@ -313,7 +313,7 @@ h1 { font-size: 28px; font-weight: 650; letter-spacing: -.025em; margin: 0; }
 .shell.narrow .done-group h3 { margin: 6px 4px 8px; font-size: 13px; color: var(--muted); font-weight: 600; }
 
 /* ================= Settings ================= */
-.settings { padding: 2px 32px 28px; max-width: 560px; }
+.settings { padding: 2px 32px 28px; max-width: 560px; display: flex; flex-direction: column; gap: 10px; }
 .shell.narrow .settings { padding: 14px 14px; }
 .setting {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
@@ -430,3 +430,12 @@ h1 > .wipe-out { -webkit-mask-image: linear-gradient(90deg, transparent 33%, #00
 .note-editor ul { margin: .2em 0; padding-left: 1.4em; }
 .note-editor li::marker { color: var(--muted); }
 .note-editor b, .note-editor strong { font-weight: 650; }
+
+.pill-input {
+  width: 150px; border: 0; border-radius: 10px; padding: 8px 14px; font: inherit; font-size: 13px; font-weight: 600;
+  text-align: center; background: var(--line); color: var(--text); outline: none; -moz-appearance: textfield;
+  transition: box-shadow .2s;
+}
+.pill-input:focus { box-shadow: 0 0 0 2px var(--accent-soft); }
+.pill-input::-webkit-inner-spin-button, .pill-input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.panel { transition: width .45s var(--ease-out); }

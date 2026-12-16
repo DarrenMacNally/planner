@@ -166,6 +166,12 @@ const path = require('path');
   await win.click('#checkBtn');
   await win.waitForFunction(() => document.getElementById('checkBtn').textContent.includes('check'));
   await shot(win, 'settings');
+  await win.fill('#panelWidth', '420');
+  await win.press('#panelWidth', 'Enter');
+  await win.waitForTimeout(600);
+  assert.equal(await win.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--panel-w').trim()), '420px');
+  await win.fill('#panelWidth', '360');
+  await win.press('#panelWidth', 'Enter');
 
   // Notes: type with formatting, add a page, delete it with the bin, Ctrl+Z brings it back.
   await win.click('.nav-item[data-page="notes"]');
