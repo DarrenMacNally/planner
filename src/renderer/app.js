@@ -9,7 +9,8 @@
   const FLIP_MS            = 260;  // rows sliding out of the way while dragging
   const PANEL_IN_MS        = 420;  // a new list panel appearing
   const PANEL_OUT_MS       = 380;  // a deleted list panel closing up
-  const DROP_LEEWAY_PX     = 24;   // a task can be dropped this far outside a list's edge
+  const DROP_LEEWAY_PX     = 6;    // a list only opens a gap once the pointer is right over it
+  const PANEL_GROW_MS      = 420;  // a list stretching down to make room for a dragged task
   const CLICK_MAX_MS       = 350;  // a press shorter than this (without moving) is a click
   const DRAG_THRESHOLD_PX  = 5;    // movement before a press becomes a drag, so plain clicks still work
   const AUTOSCROLL_EDGE_PX = 64;   // distance from an edge where dragging starts auto-scrolling
@@ -915,10 +916,10 @@
     if (li.parentNode === ul && (li.nextElementSibling === before || (!before && !li.nextElementSibling))) return;
     const oldPanel = li.closest('.panel');
     const affected = [...new Set([oldPanel, panel])].flatMap(p => [...p.querySelectorAll('.task'), p.querySelector('.composer')]);
-    const moved = flip(affected.filter(el => el !== li), () => {
+    const moved = growPanels([oldPanel, panel], () => flip(affected.filter(el => el !== li), () => {
       ul.insertBefore(li, before);
       updateMeta();
-    }, FLIP_MS + 80, BOUNCE);
+    }, FLIP_MS + 80, BOUNCE));
     moved.filter(el => el.classList.contains('task')).forEach(el => setTimeout(() => el.isConnected && jiggle(el, 'y', .5), ms(FLIP_MS * .45)));
   }
 
@@ -930,7 +931,22 @@
     if (li.parentNode === h.ul && (li.nextElementSibling === before || (!before && !li.nextElementSibling))) return;
     const oldPanel = li.closest('.panel'), homePanel = h.ul.closest('.panel');
     const affected = [...new Set([oldPanel, homePanel])].flatMap(p => [...p.querySelectorAll('.task'), p.querySelector('.composer')]);
-    flip(affected.filter(el => el !== li), () => { h.ul.insertBefore(li, before); updateMeta(); }, FLIP_MS + 80, BOUNCE);
+    growPanels([oldPanel, homePanel], () => flip(affected.filter(el => el !== li), () => { h.ul.insertBefore(li, before); updateMeta(); }, FLIP_MS + 80, BOUNCE));
+  }
+  // Lists gaining or losing a gap stretch (or shrink) smoothly instead of jumping.
+  function growPanels(panels, mutate) {
+    panels = [...new Set(panels)].filter(Boolean);
+    const before = panels.map(p => { p.getAnimations().forEach(a => { if (a.id === 'grow') a.cancel(); }); return p.offsetHeight; });
+    const out = mutate();
+    panels.forEach((p, i) => {
+      const h = p.offsetHeight;
+      if (Math.abs(h - before[i]) < 1) return;
+      p.style.overflow = 'hidden';
+      const a = p.animate([{ height: before[i] + 'px' }, { height: h + 'px' }], { duration: ms(PANEL_GROW_MS), easing: EASE_OUT });
+      a.id = 'grow';
+      a.finished.then(() => { p.style.overflow = ''; }, () => {});
+    });
+    return out;
   }
 
   function release(e) {
