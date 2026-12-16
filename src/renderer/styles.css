@@ -367,6 +367,7 @@ h1 > .wipe-out { -webkit-mask-image: linear-gradient(90deg, transparent 33%, #00
 }
 .bin-zone.show { opacity: 1; }
 .bin {
+  position: fixed; left: 0; top: 0; z-index: 101; pointer-events: none;
   width: 58px; height: 58px; border-radius: 50%; display: grid; place-items: center;
   background: var(--panel); box-shadow: var(--panel-shadow), var(--shadow); color: var(--muted);
   transform: scale(0); transition: color .2s;

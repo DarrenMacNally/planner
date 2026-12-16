@@ -20,13 +20,12 @@
   const UNDO_LIMIT         = 50;   // how many moves Ctrl+Z remembers
   const ROW_GAP_PX         = 44;   // space between rows of lists in a tall window
   const TAB_TEAR_PX        = 70;   // how far a note tab stretches before it pops free
-  const BIN_HIT_PX         = 46;   // drop within this distance of the bin's centre to delete
+  const BIN_HIT_PX         = 66;   // let go within this distance of the bin's centre to delete
   const BIN_REACH_PX       = 200;  // the lid starts lifting this far outside that
   const BIN_GROW           = .3;   // how much the bin swells when something is over it
-  const BIN_HOVER_GAP      = 54;   // over the bin, the item hangs this far above its centre
+  const BIN_BOTTOM_PX      = 26;   // bin's gap from the bottom of the window
   const BIN_SLAM_MS        = 170;  // the lid falling shut once the item is gone
-  const BIN_HOLE_W         = 5;    // width of the bin's opening that things get sucked through
-  const SWALLOW_MS         = 640;  // being sucked into the bin
+  const SWALLOW_MS         = 380;  // being sucked into the bin (plus a little more for bigger things)
   const RESTORE_GLOW_MS    = 1500; // soft red glow on something Ctrl+Z brought back from the bin
   const PANEL_BODY_GIVE    = .07;  // how much the whole list moves while you pull (0 = stuck, 1 = follows)
   const PANEL_STRETCH      = .35;  // how far the grabbed spot stretches toward the pointer
@@ -794,28 +793,22 @@
     } else {
       d.ghost.style.setProperty('--lift-o', d.phase === 'tension' ? clamp(Math.hypot(d.x - d.sx, d.y - d.sy) / tear, 0, 1).toFixed(3) : '1');
     }
-    // Over the open bin, the item drifts to hang just above it and its near edge gets
-    // tugged down towards the opening, ready to be sucked in.
+    // Over the bin, the part nearest it gets tugged towards the centre: suction.
     const over = d.phase === 'free' && bin.isOver(d.x, d.y);
     d.hold = (d.hold || 0) + ((over ? 1 : 0) - (d.hold || 0)) * .14;
     const e = d.hold * d.hold * (3 - 2 * d.hold);
-    const p = ghostPose(d, e);
-    d.pose = p;
-    d.ghost.style.transformOrigin = '0 0';
-    d.ghost.style.transform = `translate(${p.x + d.gx * p.s}px, ${p.y + d.gy * p.s}px) rotate(${p.rot}deg) ` +
-      `translate(${-d.gx * p.s}px, ${-d.gy * p.s}px) scale(${p.s})`;
-    const tug = e * (18 + 5 * Math.sin(performance.now() / 85));
-    setWarp(d.ghost, d.gx + (d.w / 2 - d.gx) * e, d.gy + (d.h - d.gy) * e, d.wx * (1 - e), d.wy * (1 - e) + tug, KIND[d.kind].radius);
-    d.raf = requestAnimationFrame(frame);
-  }
-  // Where the item is drawn: following the pointer (e = 0) or hanging over the bin (e = 1).
-  function ghostPose(d, e) {
     const rot = clamp(d.vx * .25, -2.5, 2.5) * (1 - e);
-    if (e < .001) return { x: d.px, y: d.py, s: 1, rot };
-    const c = bin.centre();
-    const s = Math.min(d.kind === 'panel' ? .55 : .8, 260 / d.w, 220 / d.h);
-    const bx = c.x - d.w * s / 2, by = c.y - BIN_HOVER_GAP - d.h * s;
-    return { x: d.px + (bx - d.px) * e, y: d.py + (by - d.py) * e, s: 1 + (s - 1) * e, rot };
+    d.ghost.style.transformOrigin = `${d.gx}px ${d.gy}px`;
+    d.ghost.style.transform = `translate(${d.px}px, ${d.py}px) rotate(${rot}deg)`;
+    let tx = 0, ty = 0;
+    if (e > .001) {
+      const c = bin.centre();
+      const vx = c.x - (d.px + d.w / 2), vy = c.y - (d.py + d.h / 2), m = Math.hypot(vx, vy) || 1;
+      const tug = e * (14 + 4 * Math.sin(performance.now() / 85));
+      tx = vx / m * tug; ty = vy / m * tug;
+    }
+    setWarp(d.ghost, d.gx, d.gy, d.wx * (1 - e) + tx, d.wy * (1 - e) + ty, KIND[d.kind].radius);
+    d.raf = requestAnimationFrame(frame);
   }
   function springWarp(d, dt) {
     d.wvx += (-d.wx * 320 - d.wvx * 9) * dt; d.wvy += (-d.wy * 320 - d.wvy * 9) * dt;
@@ -1015,6 +1008,15 @@
   const bin = (() => {
     const zone = $('binZone'), btn = $('bin'), lid = btn.querySelector('.lid'), icon = btn.querySelector('svg');
     let shown = false, open = 0;
+    // The button floats above dragged items (they pass under it, into the bin); the fade
+    // behind it stays below them.
+    document.body.appendChild(btn);
+    const place = () => {
+      const z = zone.getBoundingClientRect();
+      btn.style.left = (z.left + z.width / 2 - btn.offsetWidth / 2) + 'px';
+      btn.style.top = (z.bottom - BIN_BOTTOM_PX - btn.offsetHeight) + 'px';
+    };
+    addEventListener('resize', place);
     const centre = () => { const r = btn.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; };
     function setOpen(o) {
       open = o;
@@ -1026,6 +1028,7 @@
       show() {
         if (shown) return;
         shown = true;
+        place();
         setOpen(0);
         zone.classList.add('show');
         btn.getAnimations().forEach(a => a.cancel());
@@ -1052,6 +1055,7 @@
         return dist < BIN_HIT_PX;
       },
       centre,
+      radius: () => btn.getBoundingClientRect().width / 2,
       get open() { return shown ? open : 0; },
       // A last swell as it draws something in.
       inhale() {
@@ -1088,58 +1092,61 @@
     };
   })();
 
-  // Sucked into the bin: the item is cut into thin bands that slide down through a funnel
-  // into the bin's small opening. The edge nearest the bin goes first, squeezing to a
-  // thread, and the rest stretches and follows it in.
+  // Sucked into the bin, from wherever it was let go. The bin's centre pulls everything
+  // straight in; the nearer a part is, the faster it goes, so the far side chases the near
+  // side in, stretched long and thin (spaghettified). It fades out at the button's edge.
+  // The item is cut into small tiles; each is moved and stretched along its own line to
+  // the centre: radius r becomes sqrt(r² − K), with K growing over time.
   function swallow(d) {
     landing = true;
     cancelAnimationFrame(d.raf);
     d.ghost.getAnimations().forEach(a => a.cancel());
-    const c = bin.centre();
     bin.inhale();
-    const p = d.pose || { x: d.px, y: d.py, s: 1 };
-    const W = d.w, H = d.h, s = p.s;
-    const hx = c.x, hy = c.y - 14;                       // the opening, just under the lifted lid
-    const N = clamp(Math.round(H * s / 3), 14, 44);       // thin bands: a smooth funnel
-    const bh = H / N;
-    const strips = [];
+    const c = bin.centre(), R = bin.radius();
+    const W = d.w, H = d.h, X = d.px, Y = d.py;
+    const T = clamp(Math.round(Math.sqrt(W * H / 120)), 12, 40);   // tile size: ~120 tiles at most
+    const cols = Math.ceil(W / T), rows = Math.ceil(H / T);
     d.ghost.style.filter = '';
     d.ghost.style.setProperty('--lift-o', '0');
-    for (let i = 0; i < N; i++) {
+    d.ghost.style.transform = 'none';
+    d.ghost.style.transformOrigin = '0 0';
+    const tiles = [];
+    let rmax = 0;
+    for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
+      const x0 = i * T, y0 = j * T, x1 = Math.min(W, x0 + T), y1 = Math.min(H, y0 + T);
       const el = d.ghost.cloneNode(true);
-      el.style.clipPath = `inset(${i * bh - .5}px -40px ${Math.max(0, H - (i + 1) * bh - .5)}px -40px)`;
-      el.style.transformOrigin = '0 0';
+      el.style.clipPath = `inset(${y0 - .6}px ${W - x1 - .6}px ${H - y1 - .6}px ${x0 - .6}px)`;
+      const lx = (x0 + x1) / 2, ly = (y0 + y1) / 2;
+      const sx = X + lx - c.x, sy = Y + ly - c.y;
+      const r0 = Math.hypot(sx, sy), th = Math.atan2(sy, sx);
+      rmax = Math.max(rmax, r0 + T);
       document.body.appendChild(el);
-      strips.push(el);
+      tiles.push({ el, lx, ly, r0, th, cos: Math.cos(th), sin: Math.sin(th), deg: th * 180 / Math.PI });
     }
     d.ghost.remove();
-    const top = p.y, bottom = p.y + H * s, cx0 = p.x + W * s / 2;
-    const travel = hy - top + 6;                          // far enough for the top edge to go in
-    const F = Math.max(70, (hy - bottom) + H * s * .45);  // length of the funnel above the opening
     const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
-    const t0 = performance.now(), dur = ms(SWALLOW_MS);
+    const t0 = performance.now(), dur = ms(SWALLOW_MS + Math.min(rmax, 600) * .5);
     const step = now => {
       const t = clamp((now - t0) / dur, 0, 1);
-      const D = travel * Math.pow(t, 1.7);                 // slow at first, then a hard pull
-      const k = smooth(0, .28, t);                         // the funnel forms as the suction starts
-      for (let i = 0; i < N; i++) {
-        const el = strips[i];
-        const y = top + i * bh * s + D;                    // this band's top on screen
-        const u = hy - y;                                  // how far above the opening it is
-        if (u <= 0) { el.style.visibility = 'hidden'; continue; }
-        const f = smooth(0, F, u);                         // 0 at the opening, 1 well above it
-        const wf = 1 + ((BIN_HOLE_W / (W * s) + (1 - BIN_HOLE_W / (W * s)) * f) - 1) * k;
-        const sx = s * wf;
-        const cx = cx0 + (hx - cx0) * (1 - f) * k;
-        const sy = s * (1 + (1 - f) * k * 2.4);            // bands stretch as they're pulled thin
-        el.style.transform = `translate(${cx - sx * W / 2}px, ${y - sy * i * bh}px) scale(${sx}, ${sy})`;
-        el.style.opacity = clamp(u / 10, 0, 1).toFixed(3);
+      const K = rmax * rmax * Math.pow(t, 1.9);          // gentle start, then a hard pull
+      for (const p of tiles) {
+        const r2 = p.r0 * p.r0 - K;
+        const r = r2 > 0 ? Math.sqrt(r2) : 0;
+        const a = smooth(R - 6, R + 10, r);              // fades as it crosses the button's edge
+        if (a < .01) { if (p.el.style.visibility !== 'hidden') p.el.style.visibility = 'hidden'; continue; }
+        const along = Math.min(p.r0 / Math.max(r, .001), 7); // stretched towards the centre…
+        const across = Math.max(r / Math.max(p.r0, .001), .05); // …and squeezed thin across it
+        const nx = c.x + p.cos * r, ny = c.y + p.sin * r;
+        p.el.style.transform = `translate(${nx}px, ${ny}px) rotate(${p.deg}deg) scale(${along}, ${across}) ` +
+          `rotate(${-p.deg}deg) translate(${-p.lx}px, ${-p.ly}px)`;
+        p.el.style.opacity = a.toFixed(3);
       }
       if (t < 1) { requestAnimationFrame(step); return; }
-      strips.forEach(el => el.remove());
+      tiles.forEach(p => p.el.remove());
       landing = false;
       bin.close().then(() => bin.hide(560));
     };
+    step(performance.now());
     requestAnimationFrame(step);
 
     if (d.kind === 'panel') deleteList(d.el.dataset.list);
