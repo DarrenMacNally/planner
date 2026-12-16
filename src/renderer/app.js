@@ -20,7 +20,7 @@
   const UNDO_LIMIT         = 50;   // how many moves Ctrl+Z remembers
   const ROW_GAP_PX         = 44;   // space between rows of lists in a tall window
   const TAB_TEAR_PX        = 70;   // how far a note tab stretches before it pops free
-  const BIN_HIT_PX         = 66;   // let go within this distance of the bin's centre to delete
+  const BIN_HIT_PX         = 86;   // let go within this distance of the bin's centre to delete
   const BIN_REACH_PX       = 200;  // the lid starts lifting this far outside that
   const BIN_GROW           = .3;   // how much the bin swells when something is over it
   const BIN_BOTTOM_PX      = 26;   // bin's gap from the bottom of the window
