@@ -166,6 +166,16 @@ const path = require('path');
   await win.click('#checkBtn');
   await win.waitForFunction(() => document.getElementById('checkBtn').textContent.includes('check'));
   await shot(win, 'settings');
+  // Palette: open Light mode and change a colour.
+  await win.click('[data-theme-edit="dark"] .expander-head');
+  await win.waitForTimeout(500);
+  const pageHex = win.locator('[data-theme-edit="dark"] .hex').first();
+  await pageHex.fill('#101820');
+  await pageHex.press('Enter');
+  assert.equal(await win.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--page').trim()), '#101820');
+  await shot(win, 'palette');
+  await pageHex.fill('');
+  await pageHex.press('Enter');
   await win.fill('#panelWidth', '420');
   await win.press('#panelWidth', 'Enter');
   await win.waitForTimeout(600);
@@ -195,6 +205,11 @@ const path = require('path');
   await win.click('.note-tab >> nth=0');
   await win.waitForTimeout(400);
   assert.equal(await win.locator('#noteEditor b').textContent(), 'trip');
+  // :name: turns into the emoji.
+  await win.click('#noteEditor');
+  await win.keyboard.press('End');
+  await win.keyboard.type(' :tada:');
+  assert.ok((await win.locator('#noteEditor').textContent()).includes('🎉'));
   await shot(win, 'notes');
   await win.click('.nav-item[data-page="tasks"]');
   await win.waitForTimeout(700);
@@ -231,7 +246,7 @@ const path = require('path');
   assert.deepEqual(saved.lists[1].tasks.filter(t => !t.done).map(t => t.title), ['Bread']);
   assert.deepEqual(saved.lists[1].tasks.filter(t => t.done).map(t => t.title), ['Oat milk']);
   assert.deepEqual(saved.notes.map(n => n.title), ['Note 1', 'Ideas']);
-  assert.match(saved.notes[0].html, /Plan <b>trip<\/b>/);
+  assert.match(saved.notes[0].html, /Plan <b>trip 🎉<\/b>/);
 
   // Reopen: everything is still there, including the narrow size.
   app = await launch();

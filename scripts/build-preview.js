@@ -14,6 +14,7 @@ html = html
   .replace(/<meta http-equiv="Content-Security-Policy"[^>]*>\n?/, '')
   .replace('<title>Planner</title>', '<title>Planner preview</title>\n<meta name="claude:search" content="A preview of the Planner to-do app. Add lists as side-by-side panels, add tasks, tick them off, and drag tasks between lists. Minimal rounded interface with a sidebar and dark mode.">')
   .replace('<link rel="stylesheet" href="styles.css">', () => `<style>\n${css}</style>`)
+  .replace('<script src="emoji.js"></script>', () => `<script>\n${fs.readFileSync(path.join(dir, 'emoji.js'), 'utf8')}</script>`)
   .replace('<script src="app.js"></script>', () => `<script>\n${js}</script>`);
 fs.mkdirSync(path.dirname(out), { recursive: true });
 fs.writeFileSync(out, html);

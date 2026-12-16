@@ -9,6 +9,8 @@
   const FLIP_MS            = 260;  // rows sliding out of the way while dragging
   const PANEL_IN_MS        = 420;  // a new list panel appearing
   const PANEL_OUT_MS       = 380;  // a deleted list panel closing up
+  const DROP_LEEWAY_PX     = 24;   // a task can be dropped this far outside a list's edge
+  const CLICK_MAX_MS       = 350;  // a press shorter than this (without moving) is a click
   const DRAG_THRESHOLD_PX  = 5;    // movement before a press becomes a drag, so plain clicks still work
   const AUTOSCROLL_EDGE_PX = 64;   // distance from an edge where dragging starts auto-scrolling
   const AUTOSCROLL_MAX_PX  = 18;   // max scroll per frame at the very edge
@@ -137,8 +139,7 @@
       `<button class="check" type="button" aria-label="${task.done ? 'Mark as not completed' : 'Mark as completed'}">` +
         `<svg viewBox="0 0 24 24"><path d="M5.5 12.5l4 4 9-9.5"/></svg></button>` +
       `<div class="body"><span class="title"></span>${task.done ? '<span class="meta"></span>' : ''}</div>` +
-      (task.done ? `<button class="del" type="button" aria-label="Delete task" title="Delete">` +
-        `<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>` : '');
+      '';
     li.querySelector('.title').textContent = task.title;
     if (task.done) li.querySelector('.meta').textContent = fmtDone(task.completedAt);
     return li;
@@ -326,12 +327,14 @@
   }
 
   // Inline editing for task titles and list names.
-  function editText(el, { onCommit, onDone }) {
+  function editText(el, { onCommit, onDone, at }) {
     const original = el.textContent;
     el.classList.add('editing');
     try { el.contentEditable = 'plaintext-only'; } catch (e) { el.contentEditable = 'true'; }
     el.focus();
-    const range = document.createRange(); range.selectNodeContents(el);
+    // Clicked on the words: cursor goes where you clicked. Otherwise select it all.
+    let range = at && document.caretRangeFromPoint && document.caretRangeFromPoint(at.x, at.y);
+    if (!range || !el.contains(range.startContainer)) { range = document.createRange(); range.selectNodeContents(el); if (at) range.collapse(false); }
     const sel = getSelection(); sel.removeAllRanges(); sel.addRange(range);
     const onKey = e => {
       if (e.key === 'Enter') { e.preventDefault(); el.blur(); }
@@ -350,10 +353,11 @@
     }, { once: true });
   }
 
-  function startTaskEdit(li) {
+  function startTaskEdit(li, at) {
     if (li.classList.contains('leaving') || li.classList.contains('editing')) return;
     li.classList.add('editing');
     editText(li.querySelector('.title'), {
+      at,
       onCommit(text) { const loc = taskLoc(li.dataset.id); if (loc) { loc.task.title = text; save(); } },
       onDone() { li.classList.remove('editing'); },
     });
@@ -613,7 +617,7 @@
     const li = e.target.closest('.task');
     if (!li) return;
     if (e.target.closest('.check')) toggleTask(li);
-    else if (e.target.closest('.del')) deleteTask(li);
+    else if (quickClick && !li.classList.contains('editing')) startTaskEdit(li, { x: e.clientX, y: e.clientY }); // a plain click edits the title
   });
   board.addEventListener('dblclick', e => {
     const li = e.target.closest('.task');
@@ -652,40 +656,48 @@
   // shadow fading as it arrives, and jiggles on impact. Let go before it pops and it
   // springs back home. Ctrl+Z undoes the last move.
   let pdrag = null;       // the drag in progress
+  let quickClick = false; // the last press was a plain click (short, no movement)
   let settling = null;    // a released item springing into its slot
   let landing = false;    // true while something is settling (blocks new drags)
   const NOT_PANEL_GRAB = '.task, .panel-name, .composer, button, input';
-  const warpMap = $('warpMap'), warpDisp = $('warpDisp'), warpFilter = $('warp');
+  const warpMap = $('warpMap'), warpFilter = $('warp');
   const KIND = {
     panel: { tear: PANEL_TEAR_PX, radius: 110, placeholder: 'panel-placeholder' },
     task:  { tear: TASK_TEAR_PX,  radius: 60,  placeholder: 'placeholder' },
     note:  { tear: TAB_TEAR_PX,   radius: 44,  placeholder: 'tab-placeholder' },
+    doneTask:  { tear: TASK_TEAR_PX,  radius: 60,  placeholder: 'placeholder' },       // Completed page: shredder only
+    doneGroup: { tear: PANEL_TEAR_PX, radius: 110, placeholder: 'panel-placeholder' },
   };
 
   // Displacement field: a soft round "bump" centred near the grab point. Each pixel
   // inside it is drawn from a spot shifted back along the pull, so that area stretches.
+  // The bump is one fixed image, made once; each frame only moves it and sets how far
+  // it shifts things in x and in y, and the filter only covers the item plus a margin.
+  // (Rebuilding the image every frame is what made pulling a list stutter.)
+  const warpDx = $('warpDx'), warpDy = $('warpDy');
+  const WARP_BUMP = (() => {
+    const stops = [[0, 1], [.3, .82], [.6, .42], [.85, .1], [1, 0]]
+      .map(([o, w]) => { const v = Math.round(128 + 127 * w); return `<stop offset="${o}" stop-color="rgb(${v},${v},128)"/>`; }).join('');
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><defs><radialGradient id="g">${stops}</radialGradient></defs>` +
+      `<rect width="256" height="256" fill="rgb(128,128,128)"/><circle cx="128" cy="128" r="128" fill="url(#g)"/></svg>`;
+    return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+  })();
+  warpMap.setAttribute('href', WARP_BUMP);
+  warpMap.setAttributeNS('http://www.w3.org/1999/xlink', 'href', WARP_BUMP);
+  const setAttrs = (el, o) => { for (const k in o) el.setAttribute(k, o[k]); };
   function setWarp(el, gx, gy, wx, wy, baseRadius) {
     const mag = Math.hypot(wx, wy);
-    if (mag < .4) { el.style.filter = ''; return; }
+    if (mag < .4) { if (el.style.filter) el.style.filter = ''; return; }
     const W = el.offsetWidth, H = el.offsetHeight;
-    const S = Math.max(40, mag * 2.6);                   // displacement scale for 8-bit precision
     const R = baseRadius + mag * 1.7;                    // wider than the pull, so the cloth never folds
-    const cx = gx + wx * .55 + W, cy = gy + wy * .55 + H; // in the map's coordinates (map starts at -W,-H)
-    const c = v => Math.round(clamp(.5 + v, 0, 1) * 255);
-    const k = 1.25 / S;
-    const stops = [[0, 1], [.3, .82], [.6, .42], [.85, .1], [1, 0]]
-      .map(([o, w]) => `<stop offset="${o}" stop-color="rgb(${c(-wx * k * w)},${c(-wy * k * w)},128)"/>`).join('');
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${3 * W}" height="${3 * H}">` +
-      `<defs><radialGradient id="g" gradientUnits="userSpaceOnUse" cx="${cx}" cy="${cy}" r="${R}">${stops}</radialGradient></defs>` +
-      `<rect width="100%" height="100%" fill="rgb(128,128,128)"/><circle cx="${cx}" cy="${cy}" r="${R}" fill="url(#g)"/></svg>`;
-    const url = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
-    for (const n of [warpFilter, warpMap]) {
-      n.setAttribute('x', -W); n.setAttribute('y', -H); n.setAttribute('width', 3 * W); n.setAttribute('height', 3 * H);
-    }
-    warpMap.setAttribute('href', url);
-    warpMap.setAttributeNS('http://www.w3.org/1999/xlink', 'href', url);
-    warpDisp.setAttribute('scale', S);
-    el.style.filter = 'url(#warp)';
+    const cx = gx + wx * .55, cy = gy + wy * .55;
+    const m = Math.ceil(mag * 1.4 + 12);                 // room for the stretch past the edges
+    setAttrs(warpFilter, { x: -m, y: -m, width: W + 2 * m, height: H + 2 * m });
+    setAttrs(warpMap, { x: (cx - R).toFixed(1), y: (cy - R).toFixed(1), width: (2 * R).toFixed(1), height: (2 * R).toFixed(1) });
+    // map value v in 0..1: shift = scale * (v - .5); the bump's peak is v = 1, so scale = 2 * peak shift.
+    warpDx.setAttribute('scale', (-2.5 * wx).toFixed(2));
+    warpDy.setAttribute('scale', (-2.5 * wy).toFixed(2));
+    if (el.style.filter !== 'url("#warp")' && el.style.filter !== 'url(#warp)') el.style.filter = 'url(#warp)';
   }
 
   board.addEventListener('pointerdown', e => {
@@ -704,7 +716,16 @@
       if (!emptyBox) e.preventDefault();
       pdrag = { kind: 'panel', el: panel };
     }
-    Object.assign(pdrag, { pointerId: e.pointerId, sx: e.clientX, sy: e.clientY, x: e.clientX, y: e.clientY, phase: 'press' });
+    Object.assign(pdrag, { pointerId: e.pointerId, sx: e.clientX, sy: e.clientY, x: e.clientX, y: e.clientY, phase: 'press', t0: performance.now() });
+  });
+  // Completed page: tasks and whole groups can be pulled out and shredded.
+  doneWrap.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || landing || pdrag || settling || e.target.closest('button')) return;
+    const g = e.target.closest('.done-group');
+    if (!g) return;
+    const li = e.target.closest('.task');
+    e.preventDefault();
+    pdrag = { kind: li ? 'doneTask' : 'doneGroup', el: li || g, pointerId: e.pointerId, sx: e.clientX, sy: e.clientY, x: e.clientX, y: e.clientY, phase: 'press', t0: performance.now() };
   });
   addEventListener('pointermove', e => {
     if (!pdrag || e.pointerId !== pdrag.pointerId) return;
@@ -725,6 +746,10 @@
     ghost.style.width = r.width + 'px';
     ghost.style.height = r.height + 'px';
     ghost.style.transform = `translate(${r.left}px, ${r.top}px)`;
+    // Keep its look where page-specific styles don't reach the copy.
+    const cs = getComputedStyle(d.el);
+    ghost.style.backgroundColor = cs.backgroundColor;
+    ghost.style.boxShadow = cs.boxShadow;
     document.body.appendChild(ghost);
     d.el.classList.add(KIND[d.kind].placeholder);
     document.body.classList.add('is-dragging');
@@ -733,7 +758,8 @@
       gx: d.sx - r.left, gy: d.sy - r.top,   // grab point inside the item
       px: r.left, py: r.top, vx: 0,          // position
       wx: 0, wy: 0, wvx: 0, wvy: 0,          // warp (stretch at the grab point) and its velocity
-      before: d.kind === 'panel' ? listOrder() : d.kind === 'note' ? noteOrder() : taskOrder(),
+      home: d.kind === 'task' ? { ul: d.el.parentNode, index: [...d.el.parentNode.children].indexOf(d.el) } : null,
+      before: d.kind === 'panel' ? listOrder() : d.kind === 'note' ? noteOrder() : d.kind === 'task' ? taskOrder() : null,
     });
     d.raf = requestAnimationFrame(frame);
   }
@@ -747,7 +773,7 @@
       const dx = d.x - d.sx, dy = d.y - d.sy, dist = Math.hypot(dx, dy);
       if (dist >= tear) {
         d.phase = 'free';
-        bin.show();
+        bin.show(d.kind.startsWith('done') ? 'shred' : 'bin');
         // Pop: the stretched spot snaps back with a wobble as it comes free.
         d.ghost.animate([{ scale: '1' }, { scale: '1.045 1.035', offset: .4 }, { scale: '1.02' }],
           { duration: ms(380), easing: 'cubic-bezier(.33,.9,.45,1)', fill: 'forwards' });
@@ -769,7 +795,7 @@
       springWarp(d, dt);
       autoScroll(d);
       // Over the bin: hold the slot where it is.
-      if (!bin.track(d.x, d.y)) { if (d.kind === 'panel') shiftPanels(d); else if (d.kind === 'note') shiftNoteTab(d); else shiftTask(d); }
+      if (!bin.track(d.x, d.y)) { if (d.kind === 'panel') shiftPanels(d); else if (d.kind === 'note') shiftNoteTab(d); else if (d.kind === 'task') shiftTask(d); }
     }
     if (d.phase === 'return') {
       // Spring into the slot (home, or the new gap): soft, slightly bouncy, warp relaxing with it.
@@ -828,7 +854,7 @@
       if (pos > hi - AUTOSCROLL_EDGE_PX) return AUTOSCROLL_MAX_PX * clamp(1 - (hi - pos) / AUTOSCROLL_EDGE_PX, 0, 1);
       return 0;
     };
-    if (d.kind === 'note') return;
+    if (d.kind !== 'panel' && d.kind !== 'task') return;
     if (!shell.classList.contains('narrow')) {
       const br = board.getBoundingClientRect();
       if (shell.classList.contains('tall')) board.scrollTop += edge(d.y, br.top, br.bottom);
@@ -866,20 +892,21 @@
   }
 
   // Tasks: the slot follows the pointer, within a list or across to another.
-  function panelAt(x) {
+  // The list under the pointer (with a little leeway round its edge), or none. In a tall
+  // window lists sit in rows, so this checks both directions.
+  function panelAt(x, y) {
     if (shell.classList.contains('narrow')) return panelFor(state.activeListId);
-    let best = null, bestDist = Infinity;
-    for (const p of board.querySelectorAll('.panel')) {
+    for (const p of board.querySelectorAll('.panel:not(.panel-placeholder)')) {
       const r = p.getBoundingClientRect();
-      const dd = x < r.left ? r.left - x : x > r.right ? x - r.right : 0;
-      if (dd < bestDist) { bestDist = dd; best = p; }
+      if (x >= r.left - DROP_LEEWAY_PX && x <= r.right + DROP_LEEWAY_PX && y >= r.top - DROP_LEEWAY_PX && y <= r.bottom + DROP_LEEWAY_PX) return p;
     }
-    return best;
+    return null;
   }
   function shiftTask(d) {
     const li = d.el;
-    const panel = panelAt(d.x);
-    if (!panel) return;
+    const panel = panelAt(d.x, d.y);
+    // Not over any list: the gap goes back where the task came from, so letting go returns it there.
+    if (!panel) { goHome(d); return; }
     const ul = panel.querySelector('.list');
     const body = panel.querySelector('.panel-body');
     const y = d.y - body.getBoundingClientRect().top + body.scrollTop;
@@ -895,11 +922,24 @@
     moved.filter(el => el.classList.contains('task')).forEach(el => setTimeout(() => el.isConnected && jiggle(el, 'y', .5), ms(FLIP_MS * .45)));
   }
 
+  function goHome(d) {
+    const li = d.el, h = d.home;
+    if (!h || !h.ul.isConnected) return;
+    const items = [...h.ul.children].filter(el => el !== li && !el.classList.contains('leaving'));
+    const before = items[h.index] || null;
+    if (li.parentNode === h.ul && (li.nextElementSibling === before || (!before && !li.nextElementSibling))) return;
+    const oldPanel = li.closest('.panel'), homePanel = h.ul.closest('.panel');
+    const affected = [...new Set([oldPanel, homePanel])].flatMap(p => [...p.querySelectorAll('.task'), p.querySelector('.composer')]);
+    flip(affected.filter(el => el !== li), () => { h.ul.insertBefore(li, before); updateMeta(); }, FLIP_MS + 80, BOUNCE);
+  }
+
   function release(e) {
     if (!pdrag || e.pointerId !== pdrag.pointerId) return;
     const d = pdrag;
     pdrag = null;
     document.body.classList.remove('is-dragging');
+    // A short press that never moved counts as a click (a long hold doesn't).
+    quickClick = d.phase === 'press' && performance.now() - (d.t0 || 0) < CLICK_MAX_MS;
     if (d.phase === 'press') return;
     if (d.kind === 'note') { noteTabs.dataset.dragged = '1'; setTimeout(() => delete noteTabs.dataset.dragged, 0); }
     if (d.phase === 'free' && bin.isOver(d.x, d.y)) { swallow(d); return; }
@@ -919,6 +959,7 @@
 
   // Save the new order, and remember the old one for Ctrl+Z.
   function commitMove(d) {
+    if (d.kind.startsWith('done')) { landing = false; return; } // Completed items don't reorder
     if (d.kind === 'note') {
       const order = noteOrder();
       state.notes.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
@@ -976,6 +1017,7 @@
     if (entry.kind === 'delete') { restoreTask(entry); return; }
     if (entry.kind === 'deleteList') { restoreList(entry); return; }
     if (entry.kind === 'deleteNote') { notes.restore(entry); return; }
+    if (entry.kind === 'deleteDone') { restoreDone(entry); return; }
     if (entry.kind === 'note') { notes.reorder(entry.order); return; }
     if (entry.kind === 'panel') {
       const tile = $('addPanel');
@@ -1013,8 +1055,12 @@
   // When a task pops free, a round bin springs up at the bottom centre. As the task
   // nears it, the lid lifts and the bin swells a touch. Drop on it and it's swallowed.
   const bin = (() => {
-    const zone = $('binZone'), btn = $('bin'), lid = btn.querySelector('.lid'), icon = btn.querySelector('svg');
-    let shown = false, open = 0;
+    const zone = $('binZone'), btn = $('bin');
+    let lid = btn.querySelector('.can .lid'), icon = btn.querySelector('.can');
+    let shown = false, open = 0, shred = false;
+    // Bin: the lid tips open. Shredder: the paper strips feed out.
+    const lidAt = o => shred ? `translate(0px, ${2.2 * o}px) scale(1, ${1 + .3 * o})`
+      : `translate(${-1.2 * o}px, ${-2.6 * o}px) rotate(${-32 * o}deg)`;
     // The button floats above dragged items (they pass under it, into the bin); the fade
     // behind it stays below them.
     document.body.appendChild(btn);
@@ -1027,14 +1073,18 @@
     const centre = () => { const r = btn.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; };
     function setOpen(o) {
       open = o;
-      lid.style.transform = `translate(${-1.2 * o}px, ${-2.6 * o}px) rotate(${-32 * o}deg)`;
+      lid.style.transform = lidAt(o);
       btn.style.scale = String(1 + BIN_GROW * o);
       btn.classList.toggle('hot', o > .98);
     }
     return {
-      show() {
+      show(mode = 'bin') {
         if (shown) return;
         shown = true;
+        shred = mode === 'shred';
+        btn.classList.toggle('shred', shred);
+        icon = btn.querySelector(shred ? '.shredder' : '.can');
+        lid = icon.querySelector('.lid');
         place();
         setOpen(0);
         zone.classList.add('show');
@@ -1074,7 +1124,6 @@
       close() {
         return new Promise(done => {
           const from = open, t0 = performance.now(), fall = ms(BIN_SLAM_MS);
-          const lidAt = o => `translate(${-1.2 * o}px, ${-2.6 * o}px) rotate(${-32 * o}deg)`;
           const step = now => {
             const t = clamp((now - t0) / fall, 0, 1);
             lid.style.transform = lidAt(from * (1 - t * t * t));
@@ -1158,6 +1207,7 @@
 
     if (d.kind === 'panel') deleteList(d.el.dataset.list);
     else if (d.kind === 'note') deleteNote(d.el.dataset.id);
+    else if (d.kind.startsWith('done')) shredDone(d);
     else {
       const { list, task } = taskLoc(d.el.dataset.id) || {};
       if (list && task) {
@@ -1169,6 +1219,28 @@
       const placeholder = d.el;
       collapse(placeholder, { hidden: true }).then(() => { placeholder.remove(); updateMeta(); });
     }
+  }
+
+  // Completed tasks (one, or a whole group) going into the shredder.
+  function shredDone(d) {
+    const ids = d.kind === 'doneTask' ? [d.el.dataset.id] : [...d.el.querySelectorAll('.task')].map(li => li.dataset.id);
+    const items = ids.map(id => { const loc = taskLoc(id); return loc && { listId: loc.list.id, task: loc.task, index: loc.list.tasks.indexOf(loc.task) }; }).filter(Boolean);
+    items.forEach(({ listId, task }) => { const l = listById(listId); l.tasks.splice(l.tasks.indexOf(task), 1); });
+    save();
+    pushUndo({ kind: 'deleteDone', items });
+    const group = d.el.closest('.done-group');
+    const whole = d.kind === 'doneGroup' || !group.querySelector('.task:not(.placeholder)');
+    const gone = whole ? group : d.el;
+    collapse(gone, { hidden: gone === d.el }).then(() => { gone.remove(); updateMeta(); });
+  }
+  function restoreDone({ items }) {
+    [...items].sort((a, b) => a.index - b.index).forEach(({ listId, task, index }) => {
+      const l = listById(listId);
+      if (l) l.tasks.splice(Math.min(index, l.tasks.length), 0, task);
+    });
+    save();
+    renderDone(false);
+    items.forEach(({ task }) => { const li = doneWrap.querySelector(`.task[data-id="${CSS.escape(task.id)}"]`); if (li) glowRestored(li); });
   }
 
   // Something Ctrl+Z brought back from the bin glows the bin's red for a moment.
@@ -1295,6 +1367,7 @@
     save();
   }
   function showNote(animate) {
+    emoji.close();
     const note = noteById(state.activeNoteId);
     noteSheet.classList.toggle('empty', !note);
     noteTabs.querySelectorAll('.note-tab').forEach(t => t.classList.toggle('active', t.dataset.id === state.activeNoteId));
@@ -1408,6 +1481,7 @@
   noteTools.addEventListener('click', e => {
     const b = e.target.closest('button');
     if (!b || !state.activeNoteId) return;
+    if (b.dataset.cmd === 'emoji') { emoji.toggle(); return; }
     if (!noteEditor.contains(getSelection().anchorNode)) noteEditor.focus();
     document.execCommand(b.dataset.cmd);
     noteEditor.dispatchEvent(new Event('input'));
@@ -1415,6 +1489,7 @@
   });
   document.addEventListener('selectionchange', () => { if (shell.dataset.page === 'notes') updateTools(); });
   noteEditor.addEventListener('input', () => {
+    emoji.expandShortcode();
     const note = noteById(state.activeNoteId);
     if (!note) return;
     note.html = noteEditor.innerHTML;
@@ -1445,6 +1520,64 @@
   // A drag that pops a tab shouldn't also click it.
   noteTabs.addEventListener('click', e => { if (noteTabs.dataset.dragged) { e.stopImmediatePropagation(); delete noteTabs.dataset.dragged; } }, true);
   const notes = { restore: restoreNote, reorder: reorderNotes };
+
+  // ---- Emoji: a picker in the toolbar, and :name: typed in a note turns into the emoji.
+  const emoji = (() => {
+    const pop = $('emojiPop'), grid = $('emojiGrid');
+    const rows = (window.PLANNER_EMOJI || '').split('\n').filter(Boolean).map(r => r.split('\t'));
+    const byName = new Map();
+    rows.forEach(([e, names]) => names.split(' ').forEach(n => byName.set(n, e)));
+    let built = false, saved = null;
+    function build() {
+      if (built) return;
+      built = true;
+      const frag = document.createDocumentFragment();
+      let cat = rows.length ? rows[0][2] : null;
+      for (const [e, names, c] of rows) {
+        if (c !== cat) { frag.appendChild(document.createElement('hr')); cat = c; }
+        const b = document.createElement('button');
+        b.type = 'button'; b.textContent = e; b.title = ':' + names.split(' ')[0] + ':';
+        frag.appendChild(b);
+      }
+      grid.appendChild(frag);
+    }
+    const isOpen = () => pop.classList.contains('open');
+    function open() {
+      build();
+      const sel = getSelection();
+      saved = sel.rangeCount && noteEditor.contains(sel.anchorNode) ? sel.getRangeAt(0).cloneRange() : null;
+      pop.classList.add('open');
+    }
+    function close() { pop.classList.remove('open'); }
+    pop.addEventListener('pointerdown', e => e.preventDefault()); // keep the cursor in the note
+    grid.addEventListener('click', e => {
+      const b = e.target.closest('button');
+      if (!b) return;
+      noteEditor.focus();
+      if (saved) { const sel = getSelection(); sel.removeAllRanges(); sel.addRange(saved); }
+      document.execCommand('insertText', false, b.textContent);
+      saved = getSelection().getRangeAt(0).cloneRange();
+      b.animate([{ transform: 'scale(1.12)' }, { transform: 'scale(.85)' }, { transform: 'scale(1.12)' }], { duration: ms(260), easing: EASE_OUT });
+    });
+    addEventListener('pointerdown', e => { if (isOpen() && !pop.contains(e.target) && !e.target.closest('[data-cmd="emoji"]')) close(); }, true);
+    addEventListener('keydown', e => { if (e.key === 'Escape' && isOpen()) close(); });
+    // After typing, if the text just before the cursor is :name: for a known emoji, swap it in.
+    function expandShortcode() {
+      const sel = getSelection();
+      if (!sel.isCollapsed || !sel.rangeCount) return;
+      const node = sel.anchorNode, at = sel.anchorOffset;
+      if (!node || node.nodeType !== 3) return;
+      const m = node.data.slice(0, at).match(/:([a-z0-9_+\-]+):$/i);
+      if (!m) return;
+      const e = byName.get(m[1].toLowerCase());
+      if (!e) return;
+      const r = document.createRange();
+      r.setStart(node, at - m[0].length); r.setEnd(node, at);
+      sel.removeAllRanges(); sel.addRange(r);
+      document.execCommand('insertText', false, e);
+    }
+    return { toggle() { isOpen() ? close() : open(); }, expandShortcode, close };
+  })();
 
   // ===================== Settings: updates =====================
   const checkBtn = $('checkBtn');
@@ -1497,6 +1630,79 @@
   }
   widthInput.addEventListener('change', commitWidth);
   widthInput.addEventListener('keydown', e => { if (e.key === 'Enter') widthInput.blur(); });
+
+  // ===================== Settings: palette =====================
+  // Every colour the app uses, per theme, editable as hex. Only changed colours are saved;
+  // clearing a box puts that colour back to the default.
+  const PALETTE = [
+    ['page', 'Background'], ['sidebar', 'Sidebar'], ['panel', 'Lists'], ['task', 'Tasks'], ['task-hover', 'Task hover'],
+    ['card', 'Tabs'], ['surface', 'Compact tasks'], ['surface-hover', 'Compact hover'], ['text', 'Text'], ['muted', 'Muted text'],
+    ['ring', 'Checkbox'], ['line', 'Lines'], ['accent', 'Accent'], ['accent-soft', 'Accent tint'], ['danger', 'Delete'],
+  ];
+  state.palette = { light: {}, dark: {}, ...(state.palette || {}) };
+  const toHex = c => {
+    c = c.trim();
+    if (c.startsWith('#')) return normHex(c);
+    const m = c.match(/rgba?\(([^)]+)\)/);
+    if (!m) return '';
+    const [r, g, b, a = 1] = m[1].split(/[\s,\/]+/).filter(Boolean).map(Number);
+    const h = v => Math.round(v).toString(16).padStart(2, '0');
+    return ('#' + h(r) + h(g) + h(b) + (a < 1 ? h(a * 255) : '')).toUpperCase();
+  };
+  function normHex(v) {
+    v = v.trim().replace(/^#/, '');
+    if (!/^([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(v)) return '';
+    if (v.length === 3) v = v.split('').map(c => c + c).join('');
+    return '#' + v.toUpperCase();
+  }
+  // The built-in colours, read from the stylesheet.
+  const DEFAULTS = (() => {
+    const out = { base: {}, light: {}, dark: {} };
+    for (const sheet of document.styleSheets) {
+      let rules; try { rules = sheet.cssRules; } catch (e) { continue; }
+      for (const r of rules) {
+        const m = r.selectorText && r.selectorText.match(/^(?::root|\[data-theme="(light|dark)"\])$/);
+        if (m) for (const [k] of PALETTE) { const v = r.style.getPropertyValue('--' + k); if (v) out[m[1] || 'base'][k] = toHex(v); }
+      }
+    }
+    return { light: { ...out.base, ...out.light }, dark: { ...out.base, ...out.dark } };
+  })();
+  function applyPalette() {
+    let st = $('paletteStyle');
+    if (!st) { st = document.createElement('style'); st.id = 'paletteStyle'; document.head.appendChild(st); }
+    st.textContent = ['light', 'dark'].map(m => `:root[data-theme="${m}"]{` +
+      Object.entries(state.palette[m]).map(([k, v]) => `--${k}:${v};`).join('') + '}').join('');
+  }
+  document.querySelectorAll('[data-theme-edit]').forEach(box => {
+    const mode = box.dataset.themeEdit;
+    const inner = document.createElement('div');
+    inner.className = 'palette-inner';
+    for (const [key, label] of PALETTE) {
+      const row = document.createElement('div');
+      row.className = 'swatch-row';
+      row.innerHTML = `<span></span><span class="right"><input class="swatch" type="color" tabindex="-1"><input class="pill-input hex" type="text" maxlength="9" spellcheck="false"></span>`;
+      row.firstChild.textContent = label;
+      const sw = row.querySelector('.swatch'), hex = row.querySelector('.hex');
+      const current = () => state.palette[mode][key] || DEFAULTS[mode][key] || '#000000';
+      const show = () => { hex.value = current(); sw.value = current().slice(0, 7).toLowerCase(); };
+      const set = v => {
+        if (v && v !== DEFAULTS[mode][key]) state.palette[mode][key] = v; else delete state.palette[mode][key];
+        applyPalette(); show(); save();
+      };
+      sw.addEventListener('input', () => set((sw.value + (current().length === 9 ? current().slice(7) : '')).toUpperCase()));
+      hex.addEventListener('change', () => { const v = hex.value.trim() ? normHex(hex.value) : null; if (v === '') show(); else set(v); });
+      hex.addEventListener('keydown', e => { if (e.key === 'Enter') hex.blur(); });
+      show();
+      inner.appendChild(row);
+    }
+    box.querySelector('.palette').appendChild(inner);
+    const head = box.querySelector('.expander-head');
+    head.addEventListener('click', () => {
+      const open = box.classList.toggle('open');
+      head.setAttribute('aria-expanded', open);
+    });
+  });
+  applyPalette();
 
   // ===================== Zoom (Ctrl + scroll wheel) =====================
   // Scales everything. In the app this is the window's own page zoom, so the layout
