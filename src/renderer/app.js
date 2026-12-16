@@ -18,6 +18,11 @@
   const PANEL_TEAR_PX      = 150;  // how far you pull a list before it pops off the board
   const TASK_TEAR_PX       = 110;  // same for a task
   const UNDO_LIMIT         = 50;   // how many moves Ctrl+Z remembers
+  const BIN_HIT_PX         = 46;   // drop within this distance of the bin's centre to delete
+  const BIN_REACH_PX       = 200;  // the lid starts lifting this far outside that
+  const BIN_GROW           = .08;  // how much the bin swells when the task is over it
+  const BIN_SHRINK         = .6;   // how much a dragged item shrinks over the bin
+  const SWALLOW_MS         = 340;  // task disappearing into the bin
   const PANEL_BODY_GIVE    = .07;  // how much the whole list moves while you pull (0 = stuck, 1 = follows)
   const PANEL_STRETCH      = .35;  // how far the grabbed spot stretches toward the pointer
   const PANEL_SHIFT_MS     = 460;  // other lists gliding out of the way
@@ -104,9 +109,7 @@
   const shell = $('shell'), board = $('board'), doneWrap = $('doneWrap'), chips = $('chips');
   const navItems = [...document.querySelectorAll('.nav-item[data-page]')], navPill = $('navPill');
   const tabs = [...document.querySelectorAll('.tab')], tabIndicator = $('tabIndicator');
-  const menu = $('menu');
   const ICON_PLUS = '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>';
-  const ICON_DOTS = '<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></svg>';
 
   const fmtDone = ts => 'Completed ' + new Date(ts).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
   $('today').textContent = new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
@@ -119,8 +122,8 @@
       `<button class="check" type="button" aria-label="${task.done ? 'Mark as not completed' : 'Mark as completed'}">` +
         `<svg viewBox="0 0 24 24"><path d="M5.5 12.5l4 4 9-9.5"/></svg></button>` +
       `<div class="body"><span class="title"></span>${task.done ? '<span class="meta"></span>' : ''}</div>` +
-      `<button class="del" type="button" aria-label="Delete task" title="Delete">` +
-        `<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>`;
+      (task.done ? `<button class="del" type="button" aria-label="Delete task" title="Delete">` +
+        `<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>` : '');
     li.querySelector('.title').textContent = task.title;
     if (task.done) li.querySelector('.meta').textContent = fmtDone(task.completedAt);
     return li;
@@ -131,8 +134,7 @@
     p.className = 'panel';
     p.dataset.list = list.id;
     p.innerHTML =
-      `<header class="panel-head"><h2 class="panel-name"></h2>` +
-        `<button class="icon-btn sm more" type="button" aria-label="List options" aria-haspopup="menu" aria-expanded="false">${ICON_DOTS}</button></header>` +
+      `<header class="panel-head"><h2 class="panel-name"></h2></header>` +
       `<div class="panel-body"><ul class="list"></ul></div>` +
       `<form class="composer" autocomplete="off"><input type="text" maxlength="300" aria-label="New task"></form>`;
     p.querySelector('.panel-name').textContent = list.name;
@@ -388,7 +390,8 @@
   async function deleteList(id) {
     const index = state.lists.findIndex(l => l.id === id);
     if (index < 0) return;
-    state.lists.splice(index, 1);
+    const [list] = state.lists.splice(index, 1);
+    pushUndo({ kind: 'deleteList', index, list, wasActive: state.activeListId === id });
     if (state.activeListId === id) {
       const next = state.lists[Math.min(index, state.lists.length - 1)];
       state.activeListId = next ? next.id : null;
@@ -529,35 +532,6 @@
   narrowMq.addEventListener('change', applyWidth);
   addEventListener('resize', () => moveIndicators(true));
 
-  // ===================== Menu and toast =====================
-  let menuFor = null;
-  function openMenu(btn, listId) {
-    closeMenu();
-    menuFor = { listId, btn };
-    btn.setAttribute('aria-expanded', 'true');
-    const r = btn.getBoundingClientRect();
-    menu.style.left = Math.max(8, r.right - menu.offsetWidth) + 'px';
-    menu.style.top = (r.bottom + 6) + 'px';
-    menu.classList.add('open');
-  }
-  function closeMenu() {
-    if (!menuFor) return;
-    menuFor.btn.setAttribute('aria-expanded', 'false');
-    menuFor = null;
-    menu.classList.remove('open');
-  }
-  menu.addEventListener('click', e => {
-    const act = e.target.closest('button');
-    if (!act || !menuFor) return;
-    const id = menuFor.listId;
-    closeMenu();
-    if (act.dataset.act === 'delete') deleteList(id);
-  });
-  addEventListener('pointerdown', e => { if (menuFor && !menu.contains(e.target) && !e.target.closest('.more')) closeMenu(); }, true);
-  addEventListener('keydown', e => { if (e.key === 'Escape') closeMenu(); });
-  board.addEventListener('scroll', closeMenu, { passive: true });
-
-
   // ===================== Events =====================
   navItems.forEach(b => b.addEventListener('click', () => { setPage(b.dataset.page, { from: b }); save(); }));
   tabs.forEach(b => b.addEventListener('click', () => { setPage(b.dataset.page, { from: b }); save(); }));
@@ -591,8 +565,6 @@
     if (e.target.closest('#addPanel')) { addList(); return; }
     const name = e.target.closest('.panel-name');
     if (name) { if (!name.classList.contains('editing')) renameList(name.closest('.panel').dataset.list); return; }
-    const more = e.target.closest('.more');
-    if (more) { menuFor && menuFor.btn === more ? closeMenu() : openMenu(more, more.closest('.panel').dataset.list); return; }
     const li = e.target.closest('.task');
     if (!li) return;
     if (e.target.closest('.check')) toggleTask(li);
@@ -637,7 +609,7 @@
   let pdrag = null;       // the drag in progress
   let settling = null;    // a released item springing into its slot
   let landing = false;    // true while something is settling (blocks new drags)
-  const NOT_PANEL_GRAB = '.task, .panel-name, .more, .composer, button, input';
+  const NOT_PANEL_GRAB = '.task, .panel-name, .composer, button, input';
   const warpMap = $('warpMap'), warpDisp = $('warpDisp'), warpFilter = $('warp');
   const KIND = {
     panel: { tear: PANEL_TEAR_PX, radius: 110, placeholder: 'panel-placeholder' },
@@ -699,7 +671,6 @@
 
   function lift() {
     const d = pdrag;
-    closeMenu();
     if (d.el.contains(document.activeElement)) document.activeElement.blur();
     getSelection().removeAllRanges();
     const r = d.el.getBoundingClientRect();
@@ -730,6 +701,7 @@
       const dx = d.x - d.sx, dy = d.y - d.sy, dist = Math.hypot(dx, dy);
       if (dist >= tear) {
         d.phase = 'free';
+        bin.show();
         // Pop: the stretched spot snaps back with a wobble as it comes free.
         d.ghost.animate([{ scale: '1' }, { scale: '1.045 1.035', offset: .4 }, { scale: '1.02' }],
           { duration: ms(380), easing: 'cubic-bezier(.33,.9,.45,1)', fill: 'forwards' });
@@ -750,7 +722,8 @@
       d.px = nx; d.py = ny;
       springWarp(d, dt);
       autoScroll(d);
-      if (d.kind === 'panel') shiftPanels(d); else shiftTask(d);
+      // Over the bin: hold the slot where it is.
+      if (!bin.track(d.x, d.y)) { if (d.kind === 'panel') shiftPanels(d); else shiftTask(d); }
     }
     if (d.phase === 'return') {
       // Spring into the slot (home, or the new gap): soft, slightly bouncy, warp relaxing with it.
@@ -767,8 +740,13 @@
         jiggle(d.ghost, Math.abs(d.pvx) >= Math.abs(d.pvy) ? 'x' : 'y');
       }
       if (dist < .3 && Math.hypot(d.pvx, d.pvy) < 4 && Math.hypot(d.wx, d.wy) < .4 && !d.ghost.getAnimations().length) {
+        // Swap ghost for the real thing in the same frame, with no fade on the real one,
+        // so there's nothing to see.
+        d.el.style.transition = getComputedStyle(d.el).transition.replace(/opacity [^,]*/, 'opacity 0s');
         d.el.classList.remove(KIND[d.kind].placeholder);
+        d.el.offsetWidth;
         d.ghost.remove();
+        requestAnimationFrame(() => { d.el.style.transition = ''; });
         settling = null;
         if (d.dropped) commitMove(d);
         return;
@@ -776,7 +754,12 @@
     } else {
       d.ghost.style.setProperty('--lift-o', d.phase === 'tension' ? clamp(Math.hypot(d.x - d.sx, d.y - d.sy) / tear, 0, 1).toFixed(3) : '1');
     }
-    d.ghost.style.transform = `translate(${d.px}px, ${d.py}px) rotate(${clamp(d.vx * .25, -2.5, 2.5)}deg)`;
+    // Near the bin the item shrinks towards the pointer, as if being drawn in.
+    d.sc = (d.sc ?? 1) + ((1 - BIN_SHRINK * bin.open) - (d.sc ?? 1)) * .25;
+    d.ghost.style.transformOrigin = `${d.gx}px ${d.gy}px`;
+    d.ghost.style.transform = `translate(${d.px}px, ${d.py}px) rotate(${clamp(d.vx * .25, -2.5, 2.5)}deg)` +
+      (Math.abs(d.sc - 1) > .001 ? ` scale(${d.sc})` : '');
+    d.ghost.style.opacity = d.sc < .999 ? (1 - (1 - d.sc) / BIN_SHRINK * .4).toFixed(3) : '';
     setWarp(d.ghost, d.gx, d.gy, d.wx, d.wy, KIND[d.kind].radius);
     d.raf = requestAnimationFrame(frame);
   }
@@ -854,6 +837,8 @@
     pdrag = null;
     document.body.classList.remove('is-dragging');
     if (d.phase === 'press') return;
+    if (d.phase === 'free' && bin.isOver(d.x, d.y)) { swallow(d); return; }
+    bin.hide();
     // Either way it springs into its slot: home if it never popped (or never moved),
     // otherwise the gap it was dropped in.
     const r = d.el.getBoundingClientRect();
@@ -918,6 +903,8 @@
   });
 
   function undoMove(entry) {
+    if (entry.kind === 'delete') { restoreTask(entry); return; }
+    if (entry.kind === 'deleteList') { restoreList(entry); return; }
     if (entry.kind === 'panel') {
       const tile = $('addPanel');
       const moved = flip([...board.querySelectorAll('.panel, .add-panel')], () => {
@@ -948,6 +935,125 @@
     // In the compact view, show the list the task went back to.
     const home = ids.find(id => entry.order[id].includes(entry.task));
     if (home && shell.classList.contains('narrow')) setActiveList(home);
+  }
+
+  // ===================== Bin (drag a task onto it to delete) =====================
+  // When a task pops free, a round bin springs up at the bottom centre. As the task
+  // nears it, the lid lifts and the bin swells a touch. Drop on it and it's swallowed.
+  const bin = (() => {
+    const zone = $('binZone'), btn = $('bin'), lid = btn.querySelector('.lid');
+    let shown = false, open = 0;
+    const centre = () => { const r = btn.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; };
+    function setOpen(o) {
+      open = o;
+      lid.style.transform = `translate(${-1.2 * o}px, ${-2.6 * o}px) rotate(${-32 * o}deg)`;
+      btn.style.scale = String(1 + BIN_GROW * o);
+      btn.classList.toggle('hot', o > .98);
+    }
+    return {
+      show() {
+        if (shown) return;
+        shown = true;
+        setOpen(0);
+        zone.classList.add('show');
+        btn.getAnimations().forEach(a => a.cancel());
+        btn.animate([{ transform: 'translateY(30px) scale(0)' }, { transform: 'translateY(-4px) scale(1.12)', offset: .55 },
+          { transform: 'scale(.96)', offset: .8 }, { transform: 'none' }],
+          { duration: ms(520), easing: 'cubic-bezier(.33,.9,.45,1)', fill: 'forwards' });
+      },
+      hide(delay = 0) {
+        if (!shown) return;
+        shown = false;
+        zone.classList.remove('show');
+        btn.animate([{ transform: 'none' }, { transform: 'translateY(20px) scale(0)' }],
+          { duration: ms(260), delay: ms(delay), easing: 'cubic-bezier(.5,0,.75,0)', fill: 'forwards' })
+          .finished.then(() => setOpen(0), () => {});
+        if (delay) setTimeout(() => zone.classList.remove('show'), delay);
+      },
+      isOver(x, y) { const c = centre(); return shown && Math.hypot(x - c.x, y - c.y) < BIN_HIT_PX; },
+      // Lid and size follow how close the pointer is. Returns true when over the bin.
+      track(x, y) {
+        if (!shown) return false;
+        const c = centre(), dist = Math.hypot(x - c.x, y - c.y);
+        const o = dist < BIN_HIT_PX ? 1 : clamp(1 - (dist - BIN_HIT_PX) / BIN_REACH_PX, 0, 1) * .7;
+        setOpen(open + (o - open) * .35);
+        return dist < BIN_HIT_PX;
+      },
+      centre,
+      get open() { return shown ? open : 0; },
+      close() {
+        setOpen(0);
+        btn.animate([{ scale: '1' }, { scale: '.9 1.08', offset: .3 }, { scale: '1.05 .96', offset: .6 }, { scale: '1' }],
+          { duration: ms(420), easing: 'ease-out', composite: 'add' });
+      },
+    };
+  })();
+
+  // The task shrinks into the bin; the lid snaps shut with a gulp; the gap closes.
+  async function swallow(d) {
+    landing = true;
+    d.ghost.getAnimations().forEach(a => a.cancel());
+    d.ghost.style.filter = '';
+    const c = bin.centre();
+    const gulp = d.ghost.animate([
+      { transform: d.ghost.style.transform, scale: '1', opacity: d.ghost.style.opacity || 1 },
+      { transform: `translate(${c.x - d.gx}px, ${c.y - d.gy}px) rotate(0deg) scale(.03)`, scale: '1', opacity: 0 },
+    ], { duration: ms(SWALLOW_MS), easing: 'cubic-bezier(.55,0,.8,.2)', fill: 'forwards' });
+    if (d.kind === 'panel') deleteList(d.el.dataset.list);
+    else {
+      const { list, task } = taskLoc(d.el.dataset.id) || {};
+      if (list && task) {
+        const index = list.tasks.indexOf(task);
+        list.tasks.splice(index, 1);
+        save();
+        pushUndo({ kind: 'delete', listId: list.id, index, task });
+      }
+      const placeholder = d.el;
+      collapse(placeholder).then(() => { placeholder.remove(); updateMeta(); });
+    }
+    await gulp.finished.catch(() => {});
+    d.ghost.remove();
+    bin.close();
+    bin.hide(380);
+    landing = false;
+  }
+
+  // Ctrl+Z after deleting a list: it grows back into its old place.
+  function restoreList({ index, list, wasActive }) {
+    index = Math.min(index, state.lists.length);
+    state.lists.splice(index, 0, list);
+    if (wasActive || !state.activeListId) state.activeListId = list.id;
+    save();
+    const panel = panelEl(list);
+    const after = [...board.querySelectorAll('.panel')][index] || $('addPanel');
+    const narrow = shell.classList.contains('narrow');
+    const moved = flip([...board.querySelectorAll('.panel, .add-panel')],
+      () => board.insertBefore(panel, after), PANEL_SHIFT_MS, BOUNCE);
+    if (!narrow) moved.forEach(el => setTimeout(() => el.isConnected && jiggle(el, 'x', .5), ms(PANEL_SHIFT_MS * .45)));
+    panel.animate([{ opacity: 0, transform: 'scale(.9)' }, { opacity: 1, transform: 'scale(1.03)', offset: .6 }, { opacity: 1, transform: 'none' }],
+      { duration: ms(PANEL_IN_MS + 80), easing: EASE_OUT });
+    renderChips();
+    markCurrentPanel(true);
+    if (narrow) setActiveList(list.id);
+    else panel.scrollIntoView({ inline: 'nearest', behavior: reducedMotion ? 'auto' : 'smooth' });
+    updateMeta();
+  }
+
+  // Ctrl+Z after a delete: the task grows back into its old spot.
+  function restoreTask({ listId, index, task }) {
+    const list = listById(listId);
+    if (!list) return;
+    list.tasks.splice(Math.min(index, list.tasks.length), 0, task);
+    save();
+    const ul = ulFor(listId);
+    if (!ul) return;
+    if (shell.classList.contains('narrow')) setActiveList(listId);
+    const pos = list.tasks.slice(0, index).filter(t => !t.done).length;
+    const li = taskEl(task);
+    ul.insertBefore(li, ul.children[pos] || null);
+    animateIn(li);
+    setTimeout(() => li.isConnected && jiggle(li, 'y', .6), ms(ENTER_MS * .8));
+    updateMeta();
   }
 
   // A quick squash-and-settle, along the direction something arrived from.

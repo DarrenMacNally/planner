@@ -95,7 +95,7 @@ const path = require('path');
   await win.mouse.move(grab.x, grab.y);
   await win.mouse.down();
   await win.mouse.move(grab.x - 120, grab.y + 20, { steps: 12 });
-  await win.mouse.move(grab.x - 430, grab.y + 10, { steps: 24 });
+  await win.mouse.move(grab.x - 500, grab.y + 10, { steps: 24 });
   await win.waitForTimeout(250);
   await shot(win, 'panel-free');
   await win.waitForTimeout(400);
@@ -123,6 +123,38 @@ const path = require('path');
   await win.waitForTimeout(800);
   assert.deepEqual(await titles(win, '.panel[data-list="L1"] .title'), ['Book dentist', 'Renew car insurance']);
   assert.deepEqual(await groceries.locator('.title').allTextContents(), ['Bread']);
+
+  // Drag to the bin: it pops up once the item comes free, and swallows it on release.
+  const toBin = async (box, shotName, dx = 40) => {
+    await win.mouse.move(box.x + dx, box.y + 14);
+    await win.mouse.down();
+    await win.mouse.move(box.x + dx, box.y + 200, { steps: 12 });
+    await win.waitForTimeout(500);
+    assert.ok(await win.locator('#binZone.show').count(), 'bin shows');
+    const bb = await win.locator('#bin').boundingBox();
+    await win.mouse.move(bb.x + bb.width / 2, bb.y + bb.height / 2, { steps: 16 });
+    await win.waitForTimeout(300);
+    assert.ok(await win.locator('#bin.hot').count(), 'bin opens');
+    await shot(win, shotName);
+    await win.mouse.up();
+    await win.waitForTimeout(1000);
+  };
+  await toBin(await groceries.locator('.task').first().boundingBox(), 'bin-task');
+  assert.deepEqual(await groceries.locator('.title').allTextContents(), []);
+  await win.click('#pageTitle');
+  await win.keyboard.press('Control+z');
+  await win.waitForTimeout(700);
+  assert.deepEqual(await groceries.locator('.title').allTextContents(), ['Bread']);
+
+  const head = await groceries.locator('.panel-head').boundingBox();
+  await toBin(head, 'bin-list', head.width - 30);
+  assert.deepEqual(await titles(win, '.panel-name'), ['Tasks']);
+  await win.click('#pageTitle');
+  await win.keyboard.press('Control+z');
+  await win.waitForTimeout(900);
+  assert.deepEqual(await titles(win, '.panel-name'), ['Tasks', 'Groceries']);
+  assert.deepEqual(await groceries.locator('.title').allTextContents(), ['Bread']);
+  assert.equal(await win.locator('.panel .more, #menu').count(), 0);
 
   // Settings: checking for updates in a dev build reports it couldn't check.
   await win.click('.nav-item[data-page="settings"]');

@@ -7,7 +7,7 @@
   --radius: 12px;
   --accent: #4f7cff;
   --sidebar-w: 58px;
-  --panel-w: 300px;
+  --panel-w: 360px;
 }
 [data-theme="light"] {
   --page: #eef0f4;
@@ -157,8 +157,6 @@ h1 { font-size: 28px; font-weight: 650; letter-spacing: -.025em; margin: 0; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: text; outline: none;
 }
 .panel-name.editing { white-space: normal; overflow: visible; caret-color: var(--accent); }
-.panel-head .more { opacity: .6; cursor: pointer; }
-.panel:hover .panel-head .more, .panel-head .more[aria-expanded="true"] { opacity: 1; }
 .panel-body {
   position: relative; flex: 1 1 auto; min-height: 56px; overflow-y: auto; overflow-x: hidden;
   padding: 4px 10px 4px;
@@ -336,25 +334,6 @@ h1 { font-size: 28px; font-weight: 650; letter-spacing: -.025em; margin: 0; }
 .empty strong { color: var(--text); font-weight: 600; font-size: 15px; }
 .empty span { font-size: 13px; }
 
-/* ================= List menu ================= */
-.menu {
-  position: fixed; z-index: 50; min-width: 140px; padding: 5px; border-radius: 12px;
-  background: var(--surface); box-shadow: var(--lift), 0 0 0 1px var(--line);
-  opacity: 0; transform: translateY(-4px) scale(.97); transform-origin: top right; pointer-events: none;
-  transition: opacity .15s, transform .25s var(--ease-out);
-}
-.menu.open { opacity: 1; transform: none; pointer-events: auto; }
-.menu button {
-  width: 100%; display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 0; border-radius: 8px;
-  background: none; cursor: pointer; font-size: 13.5px; text-align: left;
-}
-.menu button:hover { background: var(--line); }
-.menu .danger { color: var(--danger); }
-
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { transition-duration: 1ms !important; animation-duration: 1ms !important; }
-}
-
 /* ================= Dragging a whole list ================= */
 .panel.panel-placeholder { opacity: 0; }
 .panel-ghost {
@@ -373,3 +352,20 @@ h1 > .t { grid-area: 1 / 1; }
 h1 > .wipe-in, h1 > .wipe-out { -webkit-mask-size: 300% 100%; mask-size: 300% 100%; -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat; }
 h1 > .wipe-in { -webkit-mask-image: linear-gradient(90deg, #000 33%, transparent 66%); mask-image: linear-gradient(90deg, #000 33%, transparent 66%); -webkit-mask-position: 100% 0; mask-position: 100% 0; }
 h1 > .wipe-out { -webkit-mask-image: linear-gradient(90deg, transparent 33%, #000 66%); mask-image: linear-gradient(90deg, transparent 33%, #000 66%); }
+
+/* ================= Bin (drag-to-delete) ================= */
+.bin-zone {
+  position: absolute; left: 0; right: 0; bottom: 0; height: 150px; z-index: 50; pointer-events: none;
+  display: grid; place-items: end center; padding-bottom: 26px;
+  background: linear-gradient(to top, var(--page) 38%, transparent);
+  opacity: 0; transition: opacity .3s;
+}
+.bin-zone.show { opacity: 1; }
+.bin {
+  width: 58px; height: 58px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--panel); box-shadow: var(--panel-shadow), var(--shadow); color: var(--muted);
+  transform: scale(0); transition: color .2s;
+}
+.bin svg { width: 24px; height: 24px; overflow: visible; }
+.bin .lid { transform-box: fill-box; transform-origin: 0% 100%; }
+.bin.hot { color: var(--danger); }
