@@ -1755,6 +1755,7 @@
     noteSheet.classList.toggle('empty', !note);
     noteTabs.querySelectorAll('.note-tab').forEach(t => t.classList.toggle('active', t.dataset.id === state.activeNoteId));
     closePops();
+    hlMode = false; hlArmed = false;
     noteEditor.innerHTML = note ? note.html : '';
     applyBaseSize();
     if (animate && note) noteEditor.animate([{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }],
@@ -1955,11 +1956,16 @@
 
   // Highlight: wraps the selection in a soft marker (Palette > Highlight). Again to remove it.
   const HILITE_TAG = 'rgb(1, 2, 3)';
-  // With nothing selected, the button decides whether the next words typed are highlighted
-  // (like Bold). `pending` holds that choice until the cursor moves.
-  let pending = null, pendingAt = null;
+  // Highlight works like a pen you pick up or put down:
+  //  - Text selected: the button highlights it (or clears it if it's all highlighted already),
+  //    then the pen goes down, so typing carries on plain.
+  //  - Nothing selected: the button picks the pen up / puts it down for what you type next,
+  //    wherever you click to type.
+  //  - Moving the cursor yourself: the pen is up only when there's highlight on both sides.
   const caretKey = () => { const r = selRange(); return r ? [r.startContainer, r.startOffset] : null; };
-  const sameCaret = (a, b) => a && b && a[0] === b[0] && a[1] === b[1];
+  const sameCaret = (a, b) => !!(a && b && a[0] === b[0] && a[1] === b[1]);
+  let hlMode = false, hlArmed = false, ownAt = null;
+  const markOwn = () => { ownAt = caretKey(); };
   // Is every character of the selection already highlighted?
   function fullyMarked(r) {
     const walk = document.createTreeWalker(noteEditor, NodeFilter.SHOW_TEXT);
@@ -2000,8 +2006,8 @@
     const r = selRange();
     if (!r) return;
     if (r.collapsed) {
-      pending = !highlightOn();
-      pendingAt = caretKey();
+      hlMode = !hlMode;
+      hlArmed = true;
       updateTools();
       return;
     }
@@ -2021,33 +2027,57 @@
       });
     }
     tidyMarks();
-    restoreSel(sv);
+    hlMode = false; hlArmed = false;
+    restoreSel({ start: sv.end, end: sv.end });   // cursor to the end, pen down
+    markOwn();
     noteChanged();
+  }
+  // Is the character at position i (counted like saveSel) highlighted?
+  function markedAt(i) {
+    if (i < 0) return false;
+    const walk = document.createTreeWalker(noteEditor, NodeFilter.SHOW_TEXT);
+    let n;
+    while ((n = walk.nextNode())) { if (i < n.length) return !!upTo(n, 'mark'); i -= n.length; }
+    return false;
+  }
+  // Highlight on both sides of the cursor.
+  function insideMark() {
+    const sv = saveSel();
+    return !!sv && sv.start === sv.end && markedAt(sv.start - 1) && markedAt(sv.start);
   }
   function highlightOn() {
     const r = selRange();
     if (!r) return false;
-    if (pending !== null && r.collapsed && sameCaret(pendingAt, caretKey())) return pending;
-    return r.collapsed ? !!upTo(r.startContainer, 'mark') : fullyMarked(r);
+    return r.collapsed ? hlMode : fullyMarked(r);
   }
-  // Typing after the button was pressed with nothing selected.
-  noteEditor.addEventListener('beforeinput', e => {
-    if (pending === null || e.inputType !== 'insertText' || !e.data || e.isComposing) return;
+  // The cursor moved: by typing (keep the pen as it is), or by you (pen follows the text).
+  function caretMoved() {
+    if (sameCaret(ownAt, caretKey())) return;
+    ownAt = null;
+    if (hlArmed) return;
     const r = selRange();
-    if (!r || !r.collapsed || !sameCaret(pendingAt, caretKey()) || upTo(r.startContainer, 'pre')) { pending = null; return; }
+    if (r && r.collapsed) hlMode = insideMark();
+  }
+  // Typed words go in or out of the highlight to match the pen.
+  noteEditor.addEventListener('beforeinput', e => {
+    if (e.inputType !== 'insertText' || !e.data || e.isComposing) return;
+    const r = selRange();
+    if (!r || !r.collapsed || upTo(r.startContainer, 'pre')) return;
+    hlArmed = false;
     const inMark = upTo(r.startContainer, 'mark');
-    const want = pending;
-    pending = null;
-    if (want === !!inMark) return;
+    if (hlMode === !!inMark) return;
     e.preventDefault();
     const t = document.createTextNode(e.data);
-    if (want) { const m = document.createElement('mark'); m.appendChild(t); r.insertNode(m); }
+    if (hlMode) { const m = document.createElement('mark'); m.appendChild(t); r.insertNode(m); }
     else { r.insertNode(t); const tr = document.createRange(); tr.selectNode(t); unmarkPart(inMark, tr); }
     const nr = document.createRange(); nr.setStart(t, t.length); nr.collapse(true);
     getSelection().removeAllRanges(); getSelection().addRange(nr);
+    const sv = saveSel();
+    tidyMarks();
+    restoreSel(sv);
     noteChanged();
   });
-
+  noteEditor.addEventListener('input', markOwn);
 
   // Code: turns the line(s) into a code block. Lightly coloured as you type
   // (HTML when it starts with "<", otherwise C# / JavaScript).
@@ -2274,7 +2304,7 @@
   document.addEventListener('selectionchange', () => {
     if (shell.dataset.page !== 'notes') return;
     const r = selRange();
-    if (r) savedRange = r.cloneRange();
+    if (r) { savedRange = r.cloneRange(); caretMoved(); }
     updateTools();
   });
   noteEditor.addEventListener('input', e => {
