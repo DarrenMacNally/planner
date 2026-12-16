@@ -18,11 +18,14 @@
   const PANEL_TEAR_PX      = 150;  // how far you pull a list before it pops off the board
   const TASK_TEAR_PX       = 110;  // same for a task
   const UNDO_LIMIT         = 50;   // how many moves Ctrl+Z remembers
+  const ROW_GAP_PX         = 44;   // space between rows of lists in a tall window
+  const TAB_TEAR_PX        = 70;   // how far a note tab stretches before it pops free
   const BIN_HIT_PX         = 46;   // drop within this distance of the bin's centre to delete
   const BIN_REACH_PX       = 200;  // the lid starts lifting this far outside that
-  const BIN_GROW           = .08;  // how much the bin swells when the task is over it
+  const BIN_GROW           = .3;   // how much the bin swells when something is over it
   const BIN_SHRINK         = .6;   // how much a dragged item shrinks over the bin
-  const SWALLOW_MS         = 340;  // task disappearing into the bin
+  const SWALLOW_MS         = 620;  // spiralling into the bin, like a star into a black hole
+  const RESTORE_GLOW_MS    = 1500; // soft red glow on something Ctrl+Z brought back from the bin
   const PANEL_BODY_GIVE    = .07;  // how much the whole list moves while you pull (0 = stuck, 1 = follows)
   const PANEL_STRETCH      = .35;  // how far the grabbed spot stretches toward the pointer
   const PANEL_SHIFT_MS     = 460;  // other lists gliding out of the way
@@ -82,13 +85,17 @@
     const lists = Array.isArray(s.lists) ? s.lists : [{ id: uid(), name: 'Tasks', tasks: [] }];
     lists.forEach(l => { l.id = l.id || uid(); l.name = String(l.name || 'Untitled list'); l.tasks = (l.tasks || []).map(normalizeTask); });
     const ui = s.ui || {};
+    const notes = (Array.isArray(s.notes) ? s.notes : [{ title: 'Note 1', html: '' }])
+      .map(n => ({ ...n, id: n.id || uid(), title: String(n.title || 'Note'), html: String(n.html || '') }));
     return {
       ...s,
       version: s.version || SCHEMA_VERSION,
       theme: s.theme || null,
       lists,
       activeListId: lists.some(l => l.id === s.activeListId) ? s.activeListId : (lists[0] ? lists[0].id : null),
-      ui: { ...ui, page: ui.page === 'done' ? 'done' : 'tasks' },
+      notes,
+      activeNoteId: notes.some(n => n.id === s.activeNoteId) ? s.activeNoteId : (notes[0] ? notes[0].id : null),
+      ui: { ...ui, page: ['done', 'notes'].includes(ui.page) ? ui.page : 'tasks' },
     };
   }
 
@@ -223,11 +230,11 @@
     li.animate([{ height: '0px', paddingTop: '0px', paddingBottom: '0px', marginBottom: '0px', opacity: 0, transform: 'translateY(10px) scale(.97)' }, full],
       { duration: ms(ENTER_MS), easing: EASE_OUT }).finished.then(() => { li.style.overflow = ''; }, () => {});
   }
-  function collapse(el, { slide = false } = {}) {
+  function collapse(el, { slide = false, hidden = false } = {}) {
     const cs = getComputedStyle(el);
     el.style.overflow = 'hidden';
     return el.animate([
-      { height: el.offsetHeight + 'px', paddingTop: cs.paddingTop, paddingBottom: cs.paddingBottom, marginBottom: cs.marginBottom, opacity: 1, transform: 'none' },
+      { height: el.offsetHeight + 'px', paddingTop: cs.paddingTop, paddingBottom: cs.paddingBottom, marginBottom: cs.marginBottom, opacity: hidden ? 0 : 1, transform: 'none' },
       { height: '0px', paddingTop: '0px', paddingBottom: '0px', marginBottom: '0px', opacity: 0, transform: slide ? 'translateX(-18px)' : 'scale(.97)' },
     ], { duration: ms(COLLAPSE_MS), easing: EASE_IN_OUT, fill: 'forwards' }).finished.catch(() => {});
   }
@@ -404,8 +411,9 @@
       const w = panel.offsetWidth;
       const gap = parseFloat(getComputedStyle(board).columnGap) || 0;
       panel.style.overflow = 'hidden';
+      const o = panel.classList.contains('panel-placeholder') ? 0 : 1; // a dragged-away list stays invisible
       await panel.animate([
-        { opacity: 1, transform: 'none', width: w + 'px', marginRight: '0px' },
+        { opacity: o, transform: 'none', width: w + 'px', marginRight: '0px' },
         { opacity: 0, transform: 'scale(.94)', width: w + 'px', marginRight: '0px', offset: .45 },
         { opacity: 0, transform: 'scale(.94)', width: '0px', marginRight: -gap + 'px' },
       ], { duration: ms(PANEL_OUT_MS), easing: EASE_IN_OUT, fill: 'forwards' }).finished.catch(() => {});
@@ -440,7 +448,7 @@
   }
 
   // ===================== Pages and navigation =====================
-  const PAGE_TITLES = { tasks: 'Tasks', done: 'Completed', settings: 'Settings' };
+  const PAGE_TITLES = { tasks: 'Tasks', notes: 'Notes', done: 'Completed', settings: 'Settings' };
   function setPage(name, { instant = false, from = null } = {}) {
     const prev = shell.dataset.page;
     if (!instant && prev === name) return;
@@ -492,7 +500,7 @@
       { clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${radius}px at ${x}px ${y}px)`] },
       { duration: PAGE_SWEEP_MS, easing: EASE_OUT });
     revealing.finished.catch(() => {}).then(() => { if (oldPage) oldPage.classList.remove('leaving'); revealing = null; });
-    const cards = [...page.querySelectorAll('.panel, .add-panel, .done-group, .setting, .empty.show')].filter(el => el.offsetParent);
+    const cards = [...page.querySelectorAll('.panel, .add-panel, .done-group, .setting, .empty.show, .note-sheet, .note-tabs')].filter(el => el.offsetParent);
     cards.forEach(el => {
       const c = el.getBoundingClientRect();
       const d = Math.hypot(c.left + c.width / 2 - ox, c.top + Math.min(c.height, 120) / 2 - oy);
@@ -531,6 +539,35 @@
   });
   narrowMq.addEventListener('change', applyWidth);
   addEventListener('resize', () => moveIndicators(true));
+
+  // Tall window (taller than wide): lists wrap into rows instead of scrolling sideways.
+  // When a resize moves lists to another row (or back), they glide to their new spots.
+  const boardPos = new Map();
+  function readBoardPos() {
+    boardPos.clear();
+    board.querySelectorAll('.panel, .add-panel').forEach(el => boardPos.set(el, { x: el.offsetLeft, y: el.offsetTop }));
+  }
+  let layoutRaf = 0;
+  function relayout() {
+    layoutRaf = 0;
+    shell.classList.toggle('tall', innerHeight > innerWidth);
+    if (pdrag || settling || shell.classList.contains('narrow')) { readBoardPos(); return; }
+    board.querySelectorAll('.panel, .add-panel').forEach(el => {
+      const old = boardPos.get(el);
+      if (!old) return;
+      const dx = old.x - el.offsetLeft, dy = old.y - el.offsetTop;
+      if (Math.hypot(dx, dy) < 24) return;   // only real jumps (a new row), not the gentle drift of resizing
+      el.getAnimations().forEach(a => { if (a.id === 'relayout') a.cancel(); });
+      const a = el.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }],
+        { duration: ms(PANEL_SHIFT_MS + 140), easing: BOUNCE, composite: 'add' });
+      a.id = 'relayout';
+    });
+    readBoardPos();
+  }
+  addEventListener('resize', () => { if (!layoutRaf) layoutRaf = requestAnimationFrame(relayout); });
+  let posRaf = 0;
+  new MutationObserver(() => { if (!posRaf) posRaf = requestAnimationFrame(() => { posRaf = 0; readBoardPos(); }); })
+    .observe(board, { childList: true, subtree: true });
 
   // ===================== Events =====================
   navItems.forEach(b => b.addEventListener('click', () => { setPage(b.dataset.page, { from: b }); save(); }));
@@ -614,6 +651,7 @@
   const KIND = {
     panel: { tear: PANEL_TEAR_PX, radius: 110, placeholder: 'panel-placeholder' },
     task:  { tear: TASK_TEAR_PX,  radius: 60,  placeholder: 'placeholder' },
+    note:  { tear: TAB_TEAR_PX,   radius: 44,  placeholder: 'tab-placeholder' },
   };
 
   // Displacement field: a soft round "bump" centred near the grab point. Each pixel
@@ -687,7 +725,7 @@
       gx: d.sx - r.left, gy: d.sy - r.top,   // grab point inside the item
       px: r.left, py: r.top, vx: 0,          // position
       wx: 0, wy: 0, wvx: 0, wvy: 0,          // warp (stretch at the grab point) and its velocity
-      before: d.kind === 'panel' ? listOrder() : taskOrder(),
+      before: d.kind === 'panel' ? listOrder() : d.kind === 'note' ? noteOrder() : taskOrder(),
     });
     d.raf = requestAnimationFrame(frame);
   }
@@ -723,7 +761,7 @@
       springWarp(d, dt);
       autoScroll(d);
       // Over the bin: hold the slot where it is.
-      if (!bin.track(d.x, d.y)) { if (d.kind === 'panel') shiftPanels(d); else shiftTask(d); }
+      if (!bin.track(d.x, d.y)) { if (d.kind === 'panel') shiftPanels(d); else if (d.kind === 'note') shiftNoteTab(d); else shiftTask(d); }
     }
     if (d.phase === 'return') {
       // Spring into the slot (home, or the new gap): soft, slightly bouncy, warp relaxing with it.
@@ -774,9 +812,11 @@
       if (pos > hi - AUTOSCROLL_EDGE_PX) return AUTOSCROLL_MAX_PX * clamp(1 - (hi - pos) / AUTOSCROLL_EDGE_PX, 0, 1);
       return 0;
     };
+    if (d.kind === 'note') return;
     if (!shell.classList.contains('narrow')) {
       const br = board.getBoundingClientRect();
-      board.scrollLeft += edge(d.x, br.left, br.right);
+      if (shell.classList.contains('tall')) board.scrollTop += edge(d.y, br.top, br.bottom);
+      else board.scrollLeft += edge(d.x, br.left, br.right);
     }
     if (d.kind === 'task') {
       const body = d.el.closest('.panel')?.querySelector('.panel-body');
@@ -792,9 +832,17 @@
   // list slides over. Layout positions are used so gliding lists don't flicker.
   function shiftPanels(d) {
     const br = board.getBoundingClientRect();
-    const x = d.x - br.left + board.scrollLeft;
+    const x = d.x - br.left + board.scrollLeft, y = d.y - br.top + board.scrollTop;
     const others = [...board.querySelectorAll('.panel')].filter(p => p !== d.el);
-    const before = others.find(p => x < p.offsetLeft - board.offsetLeft + p.offsetWidth / 2) || $('addPanel');
+    // In a tall window the lists wrap into rows: find the row under the pointer first.
+    const pos = p => ({ p, left: p.offsetLeft - board.offsetLeft, top: p.offsetTop - board.offsetTop, w: p.offsetWidth });
+    const all = others.map(pos);
+    const tops = [...new Set(all.map(o => o.top))].sort((a, b) => a - b);
+    const rowTop = tops.filter(t => t - ROW_GAP_PX / 2 <= y).pop() ?? tops[0];
+    const row = all.filter(o => o.top === rowTop);
+    const hit = row.find(o => x < o.left + o.w / 2);
+    const nextRow = all.find(o => o.top > rowTop);
+    const before = hit ? hit.p : (nextRow ? nextRow.p : $('addPanel'));
     if (d.el.nextElementSibling === before) return;
     const moved = flip([...board.querySelectorAll('.panel, .add-panel')].filter(p => p !== d.el),
       () => board.insertBefore(d.el, before), PANEL_SHIFT_MS, BOUNCE);
@@ -837,6 +885,7 @@
     pdrag = null;
     document.body.classList.remove('is-dragging');
     if (d.phase === 'press') return;
+    if (d.kind === 'note') { noteTabs.dataset.dragged = '1'; setTimeout(() => delete noteTabs.dataset.dragged, 0); }
     if (d.phase === 'free' && bin.isOver(d.x, d.y)) { swallow(d); return; }
     bin.hide();
     // Either way it springs into its slot: home if it never popped (or never moved),
@@ -854,7 +903,12 @@
 
   // Save the new order, and remember the old one for Ctrl+Z.
   function commitMove(d) {
-    if (d.kind === 'panel') {
+    if (d.kind === 'note') {
+      const order = noteOrder();
+      state.notes.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+      save();
+      if (order.join() !== d.before.join()) pushUndo({ kind: 'note', order: d.before });
+    } else if (d.kind === 'panel') {
       const order = [...board.querySelectorAll('.panel')].map(p => p.dataset.list);
       state.lists.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
       save();
@@ -905,6 +959,8 @@
   function undoMove(entry) {
     if (entry.kind === 'delete') { restoreTask(entry); return; }
     if (entry.kind === 'deleteList') { restoreList(entry); return; }
+    if (entry.kind === 'deleteNote') { notes.restore(entry); return; }
+    if (entry.kind === 'note') { notes.reorder(entry.order); return; }
     if (entry.kind === 'panel') {
       const tile = $('addPanel');
       const moved = flip([...board.querySelectorAll('.panel, .add-panel')], () => {
@@ -981,25 +1037,57 @@
       },
       centre,
       get open() { return shown ? open : 0; },
+      // A last swell as it draws something in.
+      inhale() {
+        btn.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.08)' }, { transform: 'scale(1)' }],
+          { duration: ms(SWALLOW_MS), easing: 'ease-in-out', composite: 'add' });
+      },
       close() {
         setOpen(0);
-        btn.animate([{ scale: '1' }, { scale: '.9 1.08', offset: .3 }, { scale: '1.05 .96', offset: .6 }, { scale: '1' }],
+        btn.animate([{ transform: 'scale(1)' }, { transform: 'scale(.9, 1.08)', offset: .3 }, { transform: 'scale(1.05, .96)', offset: .6 }, { transform: 'scale(1)' }],
           { duration: ms(420), easing: 'ease-out', composite: 'add' });
       },
     };
   })();
 
-  // The task shrinks into the bin; the lid snaps shut with a gulp; the gap closes.
-  async function swallow(d) {
+  // Swallowed like a star into a black hole: the item spirals in, speeding up, stretching
+  // towards the centre as it shrinks and spins, then the lid snaps shut with a gulp.
+  function swallow(d) {
     landing = true;
+    cancelAnimationFrame(d.raf);
     d.ghost.getAnimations().forEach(a => a.cancel());
-    d.ghost.style.filter = '';
     const c = bin.centre();
-    const gulp = d.ghost.animate([
-      { transform: d.ghost.style.transform, scale: '1', opacity: d.ghost.style.opacity || 1 },
-      { transform: `translate(${c.x - d.gx}px, ${c.y - d.gy}px) rotate(0deg) scale(.03)`, scale: '1', opacity: 0 },
-    ], { duration: ms(SWALLOW_MS), easing: 'cubic-bezier(.55,0,.8,.2)', fill: 'forwards' });
+    bin.inhale();
+    // Where the grab point is now, relative to the centre.
+    const vx = d.px + d.gx - c.x, vy = d.py + d.gy - c.y;
+    const r0 = Math.max(Math.hypot(vx, vy), 26);       // always at least a small orbit
+    const a0 = Math.hypot(vx, vy) > 2 ? Math.atan2(vy, vx) : -Math.PI / 2;
+    const sc0 = d.sc ?? 1, op0 = parseFloat(d.ghost.style.opacity || '1');
+    const spin = 2 * Math.PI * .9;
+    const t0 = performance.now(), dur = ms(SWALLOW_MS);
+    const step = now => {
+      const t = clamp((now - t0) / dur, 0, 1);
+      const e = t * t * (1.6 - .6 * t);                  // eases in: slow drift, fast plunge
+      const ang = a0 + spin * e, rad = r0 * (1 - e);
+      const gx = c.x + Math.cos(ang) * rad, gy = c.y + Math.sin(ang) * rad;
+      const rot = 420 * e * e;
+      const sc = sc0 * Math.pow(1 - e, 1.15);
+      d.ghost.style.transform = `translate(${gx - d.gx}px, ${gy - d.gy}px) rotate(${rot}deg) scale(${Math.max(sc, .001)})`;
+      d.ghost.style.opacity = (op0 * (1 - Math.pow(t, 3))).toFixed(3);
+      // Stretch towards the centre (in the item's own, rotated frame).
+      const pull = 70 * Math.sin(Math.PI * Math.min(t * 1.15, 1));
+      const dir = Math.atan2(c.y - gy, c.x - gx) - rot * Math.PI / 180;
+      setWarp(d.ghost, d.gx, d.gy, Math.cos(dir) * pull, Math.sin(dir) * pull, KIND[d.kind].radius);
+      if (t < 1) { requestAnimationFrame(step); return; }
+      d.ghost.remove();
+      bin.close();
+      bin.hide(380);
+      landing = false;
+    };
+    requestAnimationFrame(step);
+
     if (d.kind === 'panel') deleteList(d.el.dataset.list);
+    else if (d.kind === 'note') deleteNote(d.el.dataset.id);
     else {
       const { list, task } = taskLoc(d.el.dataset.id) || {};
       if (list && task) {
@@ -1009,13 +1097,17 @@
         pushUndo({ kind: 'delete', listId: list.id, index, task });
       }
       const placeholder = d.el;
-      collapse(placeholder).then(() => { placeholder.remove(); updateMeta(); });
+      collapse(placeholder, { hidden: true }).then(() => { placeholder.remove(); updateMeta(); });
     }
-    await gulp.finished.catch(() => {});
-    d.ghost.remove();
-    bin.close();
-    bin.hide(380);
-    landing = false;
+  }
+
+  // Something Ctrl+Z brought back from the bin glows the bin's red for a moment.
+  function glowRestored(el) {
+    const base = getComputedStyle(el).backgroundColor;
+    const red = getComputedStyle(root).getPropertyValue('--danger').trim();
+    const tint = `color-mix(in srgb, ${red} 24%, ${base})`;
+    el.animate([{ backgroundColor: tint }, { backgroundColor: tint, offset: .3 }, { backgroundColor: base }],
+      { duration: ms(RESTORE_GLOW_MS), easing: 'ease-in-out' });
   }
 
   // Ctrl+Z after deleting a list: it grows back into its old place.
@@ -1034,6 +1126,7 @@
       { duration: ms(PANEL_IN_MS + 80), easing: EASE_OUT });
     renderChips();
     markCurrentPanel(true);
+    glowRestored(panel);
     if (narrow) setActiveList(list.id);
     else panel.scrollIntoView({ inline: 'nearest', behavior: reducedMotion ? 'auto' : 'smooth' });
     updateMeta();
@@ -1052,6 +1145,7 @@
     const li = taskEl(task);
     ul.insertBefore(li, ul.children[pos] || null);
     animateIn(li);
+    glowRestored(li);
     setTimeout(() => li.isConnected && jiggle(li, 'y', .6), ms(ENTER_MS * .8));
     updateMeta();
   }
@@ -1105,6 +1199,183 @@
     };
   })();
 
+  // ===================== Notes =====================
+  // Rounded page tabs over a simple editor (bold, italics, bullet points). Click a tab to
+  // open it, click the open tab's name to rename it, + adds a page. Tabs drag like lists:
+  // pull, pop, slide into place; drop one on the bin to delete it (Ctrl+Z brings it back).
+  const noteTabs = $('noteTabs'), noteAdd = $('noteAdd'), noteSheet = $('noteSheet');
+  const noteEditor = $('noteEditor'), noteTools = $('noteTools');
+  const noteById = id => state.notes.find(n => n.id === id);
+  const noteTab = id => noteTabs.querySelector(`.note-tab[data-id="${CSS.escape(id)}"]`);
+  const noteOrder = () => [...noteTabs.querySelectorAll('.note-tab')].map(t => t.dataset.id);
+  let noteSaveTimer = 0;
+
+  function noteTabEl(note) {
+    const t = document.createElement('div');
+    t.className = 'note-tab' + (note.id === state.activeNoteId ? ' active' : '');
+    t.dataset.id = note.id;
+    t.innerHTML = '<span class="name"></span>';
+    t.querySelector('.name').textContent = note.title;
+    return t;
+  }
+  function flushNote() {
+    if (!noteSaveTimer) return;
+    clearTimeout(noteSaveTimer);
+    noteSaveTimer = 0;
+    save();
+  }
+  function showNote(animate) {
+    const note = noteById(state.activeNoteId);
+    noteSheet.classList.toggle('empty', !note);
+    noteTabs.querySelectorAll('.note-tab').forEach(t => t.classList.toggle('active', t.dataset.id === state.activeNoteId));
+    noteEditor.innerHTML = note ? note.html : '';
+    if (animate && note) noteEditor.animate([{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }],
+      { duration: ms(260), easing: EASE_OUT });
+    updateTools();
+  }
+  function openNote(id) {
+    if (id === state.activeNoteId) return;
+    flushNote();
+    state.activeNoteId = id;
+    save();
+    showNote(true);
+    noteTab(id)?.scrollIntoView({ inline: 'nearest', behavior: reducedMotion ? 'auto' : 'smooth' });
+  }
+  function renameNote(id) {
+    const tab = noteTab(id);
+    if (!tab) return;
+    editText(tab.querySelector('.name'), { onCommit: text => { const n = noteById(id); if (n) { n.title = text; save(); } } });
+  }
+  function addNote() {
+    flushNote();
+    const used = new Set(state.notes.map(n => n.title));
+    let i = state.notes.length + 1;
+    while (used.has('Note ' + i)) i++;
+    const note = { id: uid(), title: 'Note ' + i, html: '' };
+    state.notes.push(note);
+    state.activeNoteId = note.id;
+    save();
+    const tab = noteTabEl(note);
+    flip([noteAdd], () => noteTabs.insertBefore(tab, noteAdd));
+    growTab(tab);
+    showNote(true);
+    tab.scrollIntoView({ inline: 'nearest', behavior: reducedMotion ? 'auto' : 'smooth' });
+    requestAnimationFrame(() => renameNote(note.id));
+  }
+  function growTab(tab) {
+    tab.animate([{ opacity: 0, transform: 'translateY(10px) scale(.9)' }, { opacity: 1, transform: 'translateY(-1px) scale(1.03)', offset: .6 }, { opacity: 1, transform: 'none' }],
+      { duration: ms(PANEL_IN_MS), easing: EASE_OUT });
+  }
+  // Lets a tab's space close up (or open) smoothly; the tabs beside it glide over.
+  function squeezeTab(tab, closing) {
+    const w = tab.offsetWidth, cs = getComputedStyle(tab);
+    const open = { width: w + 'px', paddingLeft: cs.paddingLeft, paddingRight: cs.paddingRight, marginRight: '0px' };
+    const shut = { width: '0px', paddingLeft: '0px', paddingRight: '0px', marginRight: '-4px' };
+    tab.style.overflow = 'hidden';
+    return tab.animate(closing ? [{ ...open, opacity: 0 }, { ...shut, opacity: 0 }] : [{ ...shut, opacity: 0 }, { ...open, opacity: 0, offset: .4 }, { ...open, opacity: 1 }],
+      { duration: ms(closing ? PANEL_OUT_MS : PANEL_IN_MS + 80), easing: EASE_IN_OUT }).finished.catch(() => {})
+      .then(() => { tab.style.overflow = ''; });
+  }
+  function deleteNote(id) {
+    flushNote();
+    const index = state.notes.findIndex(n => n.id === id);
+    if (index < 0) return;
+    const [note] = state.notes.splice(index, 1);
+    const wasActive = state.activeNoteId === id;
+    pushUndo({ kind: 'deleteNote', index, note, wasActive });
+    if (wasActive) {
+      const next = state.notes[Math.min(index, state.notes.length - 1)];
+      state.activeNoteId = next ? next.id : null;
+    }
+    save();
+    const tab = noteTab(id);
+    if (tab) squeezeTab(tab, true).then(() => tab.remove());
+    if (wasActive) showNote(true);
+  }
+  function restoreNote({ index, note, wasActive }) {
+    flushNote();
+    index = Math.min(index, state.notes.length);
+    state.notes.splice(index, 0, note);
+    if (wasActive || !state.activeNoteId) state.activeNoteId = note.id;
+    save();
+    const tab = noteTabEl(note);
+    noteTabs.insertBefore(tab, noteTabs.querySelectorAll('.note-tab')[index] || noteAdd);
+    squeezeTab(tab, false);
+    showNote(wasActive);
+    glowRestored(tab);
+    tab.scrollIntoView({ inline: 'nearest', behavior: reducedMotion ? 'auto' : 'smooth' });
+  }
+  function reorderNotes(order) {
+    const moved = flip([...noteTabs.children], () => order.forEach(id => { const t = noteTab(id); if (t) noteTabs.insertBefore(t, noteAdd); }), PANEL_SHIFT_MS, BOUNCE);
+    moved.forEach(el => setTimeout(() => el.isConnected && jiggle(el, 'x', .6), ms(PANEL_SHIFT_MS * .45)));
+    const now = noteOrder();
+    state.notes.sort((a, b) => now.indexOf(a.id) - now.indexOf(b.id));
+    save();
+  }
+  // While a tab is being dragged, the gap follows the pointer along the row.
+  function shiftNoteTab(d) {
+    const others = [...noteTabs.querySelectorAll('.note-tab')].filter(t => t !== d.el);
+    const before = others.find(t => { const r = t.getBoundingClientRect(); return d.x < r.left + r.width / 2; }) || noteAdd;
+    if (d.el.nextElementSibling === before) return;
+    const moved = flip([...noteTabs.children].filter(t => t !== d.el), () => noteTabs.insertBefore(d.el, before), PANEL_SHIFT_MS, BOUNCE);
+    moved.forEach(el => setTimeout(() => el.isConnected && jiggle(el, 'x', .6), ms(PANEL_SHIFT_MS * .45)));
+  }
+  function renderNotes() {
+    noteTabs.querySelectorAll('.note-tab').forEach(t => t.remove());
+    state.notes.forEach(n => noteTabs.insertBefore(noteTabEl(n), noteAdd));
+    showNote(false);
+  }
+
+  // Formatting buttons light up for whatever is under the cursor.
+  function updateTools() {
+    noteTools.querySelectorAll('button').forEach(b => {
+      let on = false;
+      try { on = noteEditor.contains(getSelection().anchorNode) && document.queryCommandState(b.dataset.cmd); } catch (e) {}
+      b.classList.toggle('on', on);
+    });
+  }
+  noteTools.addEventListener('pointerdown', e => e.preventDefault()); // keep the cursor in the note
+  noteTools.addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b || !state.activeNoteId) return;
+    if (!noteEditor.contains(getSelection().anchorNode)) noteEditor.focus();
+    document.execCommand(b.dataset.cmd);
+    noteEditor.dispatchEvent(new Event('input'));
+    updateTools();
+  });
+  document.addEventListener('selectionchange', () => { if (shell.dataset.page === 'notes') updateTools(); });
+  noteEditor.addEventListener('input', () => {
+    const note = noteById(state.activeNoteId);
+    if (!note) return;
+    note.html = noteEditor.innerHTML;
+    clearTimeout(noteSaveTimer);
+    noteSaveTimer = setTimeout(flushNote, 400);
+  });
+  noteEditor.addEventListener('blur', flushNote);
+  addEventListener('beforeunload', flushNote);
+  // Pasting brings the words, not other apps' styling.
+  noteEditor.addEventListener('paste', e => {
+    e.preventDefault();
+    document.execCommand('insertText', false, e.clipboardData.getData('text/plain'));
+  });
+  noteAdd.addEventListener('click', addNote);
+  noteTabs.addEventListener('click', e => {
+    const tab = e.target.closest('.note-tab');
+    if (!tab || tab.querySelector('.name.editing')) return;
+    if (tab.dataset.id === state.activeNoteId) renameNote(tab.dataset.id);
+    else openNote(tab.dataset.id);
+  });
+  noteTabs.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || landing || pdrag || settling) return;
+    const tab = e.target.closest('.note-tab');
+    if (!tab || tab.querySelector('.name.editing')) return;
+    e.preventDefault();
+    pdrag = { kind: 'note', el: tab, pointerId: e.pointerId, sx: e.clientX, sy: e.clientY, x: e.clientX, y: e.clientY, phase: 'press' };
+  });
+  // A drag that pops a tab shouldn't also click it.
+  noteTabs.addEventListener('click', e => { if (noteTabs.dataset.dragged) { e.stopImmediatePropagation(); delete noteTabs.dataset.dragged; } }, true);
+  const notes = { restore: restoreNote, reorder: reorderNotes };
+
   // ===================== Settings: updates =====================
   const checkBtn = $('checkBtn');
   const CHECK_LABEL = 'Check for updates';
@@ -1143,6 +1414,9 @@
   // ===================== Boot =====================
   applyWidth();
   renderBoard(true);
+  renderNotes();
+  shell.classList.toggle('tall', innerHeight > innerWidth);
+  readBoardPos();
   setPage(state.ui.page, { instant: true });
   if (document.fonts) document.fonts.ready.then(() => moveIndicators(true));
   window.__planner = { state }; // handy for debugging in DevTools

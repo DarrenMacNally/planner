@@ -166,6 +166,30 @@ const path = require('path');
   await win.click('#checkBtn');
   await win.waitForFunction(() => document.getElementById('checkBtn').textContent.includes('check'));
   await shot(win, 'settings');
+
+  // Notes: type with formatting, add a page, delete it with the bin, Ctrl+Z brings it back.
+  await win.click('.nav-item[data-page="notes"]');
+  await win.waitForTimeout(700);
+  await win.click('#noteEditor');
+  await win.keyboard.type('Plan ');
+  await win.click('[data-cmd="bold"]');
+  await win.keyboard.type('trip');
+  await win.click('#noteAdd');
+  await win.waitForTimeout(300);
+  await win.keyboard.type('Ideas');
+  await win.keyboard.press('Enter');
+  await win.waitForTimeout(400);
+  assert.deepEqual(await titles(win, '.note-tab'), ['Note 1', 'Ideas']);
+  await toBin(await win.locator('.note-tab').nth(1).boundingBox(), 'bin-note', 30);
+  assert.deepEqual(await titles(win, '.note-tab'), ['Note 1']);
+  await win.click('#pageTitle');
+  await win.keyboard.press('Control+z');
+  await win.waitForTimeout(800);
+  assert.deepEqual(await titles(win, '.note-tab'), ['Note 1', 'Ideas']);
+  await win.click('.note-tab >> nth=0');
+  await win.waitForTimeout(400);
+  assert.equal(await win.locator('#noteEditor b').textContent(), 'trip');
+  await shot(win, 'notes');
   await win.click('.nav-item[data-page="tasks"]');
   await win.waitForTimeout(700);
 
@@ -186,6 +210,8 @@ const path = require('path');
   assert.deepEqual(saved.lists[0].tasks.filter(t => !t.done).map(t => t.title), ['Book dentist', 'Renew car insurance']);
   assert.deepEqual(saved.lists[1].tasks.filter(t => !t.done).map(t => t.title), ['Bread']);
   assert.deepEqual(saved.lists[1].tasks.filter(t => t.done).map(t => t.title), ['Oat milk']);
+  assert.deepEqual(saved.notes.map(n => n.title), ['Note 1', 'Ideas']);
+  assert.match(saved.notes[0].html, /Plan <b>trip<\/b>/);
 
   // Reopen: everything is still there, including the narrow size.
   app = await launch();
