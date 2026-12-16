@@ -9,44 +9,40 @@
   --sidebar-w: 58px;
   --panel-w: 360px;
 }
+/* Five main colours per theme (editable in Settings > Palette); every other shade is
+   tinted from them so custom palettes stay consistent. */
 [data-theme="light"] {
   --page: #eef0f4;
-  --sidebar: #f8f9fb;
-  --card: #f6f7fa;
   --panel: #ffffff;
-  --surface: #ffffff;
-  --surface-hover: #fbfcfe;
-  --task: #f6f7fa;
-  --task-hover: #f0f2f6;
   --text: #1a1d26;
-  --muted: #6b7183;
-  --ring: #a6acbb;
-  --line: rgba(20, 24, 40, .08);
+  --danger: #e5484d;
+  --surface: var(--panel);
+  --surface-hover: color-mix(in srgb, var(--text) 2%, var(--panel));
   --shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 1px 1px rgba(16, 24, 40, .04);
   --panel-shadow: 0 1px 2px rgba(16, 24, 40, .04), 0 0 0 1px var(--line);
   --lift: 0 18px 34px -10px rgba(16, 24, 40, .3), 0 4px 10px -2px rgba(16, 24, 40, .1);
-  --accent-soft: rgba(79, 124, 255, .14);
-  --danger: #e5484d;
 }
 [data-theme="dark"] {
   --accent: #6d8dff;
   --page: #0b0d12;
-  --sidebar: #0f1218;
-  --card: #12151c;
   --panel: #13161e;
-  --surface: #1a1e27;
-  --surface-hover: #1f2430;
-  --task: #1a1e27;
-  --task-hover: #1f2430;
   --text: #e8eaf0;
-  --muted: #8a90a2;
-  --ring: #555c6e;
-  --line: rgba(255, 255, 255, .07);
+  --danger: #ff6369;
+  --surface: color-mix(in srgb, var(--text) 4%, var(--panel));
+  --surface-hover: color-mix(in srgb, var(--text) 8%, var(--panel));
   --shadow: inset 0 1px 0 rgba(255, 255, 255, .03), 0 1px 2px rgba(0, 0, 0, .35);
   --panel-shadow: 0 0 0 1px var(--line);
   --lift: 0 22px 44px -10px rgba(0, 0, 0, .7), 0 4px 12px rgba(0, 0, 0, .45);
-  --accent-soft: rgba(109, 141, 255, .18);
-  --danger: #ff6369;
+}
+[data-theme] {
+  --sidebar: color-mix(in srgb, var(--panel) 55%, var(--page));
+  --card: color-mix(in srgb, var(--text) 4%, var(--panel));
+  --task: color-mix(in srgb, var(--text) 4%, var(--panel));
+  --task-hover: color-mix(in srgb, var(--text) 7%, var(--panel));
+  --muted: color-mix(in srgb, var(--text) 64%, var(--panel));
+  --ring: color-mix(in srgb, var(--text) 40%, var(--panel));
+  --line: color-mix(in srgb, var(--text) 8%, transparent);
+  --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
 html, body { height: 100%; margin: 0; }
@@ -240,7 +236,11 @@ h1 { font-size: 28px; font-weight: 650; letter-spacing: -.025em; margin: 0; }
 .task.checking .title, .task.is-done .title { background-size: 100% 1.5px; color: var(--muted); }
 .task.is-done.unchecking .title { background-size: 0% 1.5px; color: var(--text); }
 .meta { display: block; font-size: 11.5px; color: var(--muted); margin-top: 2px; }
-.task.editing .title { user-select: text; cursor: text; outline: none; background-size: 0 0; box-shadow: 0 1.5px 0 var(--accent); }
+.task.editing .title { user-select: text; cursor: text; outline: none; background-size: 0 0; text-decoration: underline 1.5px var(--accent); text-underline-offset: 4px; }
+/* While editing, the whole row is the text box: press and drag anywhere on it to select. */
+.task.editing { cursor: text; }
+.task.editing .body { flex: 1; min-width: 0; align-self: stretch; display: flex; }
+.task.editing .title { display: block; flex: 1; margin: -10px -6px -10px 0; padding: 10px 6px 10px 0; }
 
 .del {
   flex: none; width: 26px; height: 26px; border: 0; border-radius: 8px; background: transparent;
@@ -490,3 +490,9 @@ h1 > .wipe-out { -webkit-mask-image: linear-gradient(90deg, transparent 33%, #00
 }
 .emoji-grid button:hover { background: var(--line); transform: scale(1.12); }
 .emoji-grid hr { grid-column: 1 / -1; width: 100%; border: 0; border-top: 1px solid var(--line); margin: 6px 0; }
+
+/* While a list stretches to take a dragged task, no scrollbar flashes up. */
+.panel.growing .panel-body { overflow: hidden; }
+
+/* Shredded paper falling out of the shredder */
+.shred-bit { position: fixed; left: 0; top: 0; z-index: 102; width: 2px; height: 7px; border-radius: 1px; background: var(--muted); pointer-events: none; }

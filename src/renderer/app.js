@@ -23,7 +23,7 @@
   const UNDO_LIMIT         = 50;   // how many moves Ctrl+Z remembers
   const ROW_GAP_PX         = 44;   // space between rows of lists in a tall window
   const TAB_TEAR_PX        = 70;   // how far a note tab stretches before it pops free
-  const BIN_HIT_PX         = 86;   // let go within this distance of the bin's centre to delete
+  const BIN_HIT_PX         = 129;  // let go within this distance of the bin's centre to delete
   const BIN_REACH_PX       = 200;  // the lid starts lifting this far outside that
   const BIN_GROW           = .3;   // how much the bin swells when something is over it
   const PANEL_W_DEFAULT    = 360;  // list width (Settings), in px
@@ -659,7 +659,8 @@
   let pdrag = null;       // the drag in progress
   let quickClick = false; // the last press was a plain click (short, no movement)
   let settling = null;    // a released item springing into its slot
-  let landing = false;    // true while something is settling (blocks new drags)
+  let landing = false;    // true while something is settling (blocks Ctrl+Z)
+  let swallowing = false; // the bin is taking something (blocks new drags)
   const NOT_PANEL_GRAB = '.task, .panel-name, .composer, button, input';
   const warpMap = $('warpMap'), warpFilter = $('warp');
   const KIND = {
@@ -702,10 +703,11 @@
   }
 
   board.addEventListener('pointerdown', e => {
-    if (e.button !== 0 || landing || pdrag || settling) return;
+    if (e.button !== 0 || swallowing || pdrag) return;
     const li = e.target.closest('.task');
     if (li) {
       if (e.target.closest('button') || li.classList.contains('leaving') || li.classList.contains('editing')) return;
+      if (regrab(e, li)) return;
       pdrag = { kind: 'task', el: li };
     } else {
       // An empty add-a-task box also counts as empty space: dragging from it moves the list
@@ -715,19 +717,52 @@
       const panel = e.target.closest('.panel');
       if (!panel) return;
       if (!emptyBox) e.preventDefault();
+      if (regrab(e, panel)) return;
       pdrag = { kind: 'panel', el: panel };
     }
     Object.assign(pdrag, { pointerId: e.pointerId, sx: e.clientX, sy: e.clientY, x: e.clientX, y: e.clientY, phase: 'press', t0: performance.now() });
   });
   // Completed page: tasks and whole groups can be pulled out and shredded.
   doneWrap.addEventListener('pointerdown', e => {
-    if (e.button !== 0 || landing || pdrag || settling || e.target.closest('button')) return;
+    if (e.button !== 0 || swallowing || pdrag || e.target.closest('button')) return;
     const g = e.target.closest('.done-group');
     if (!g) return;
     const li = e.target.closest('.task');
     e.preventDefault();
+    if (regrab(e, li || g)) return;
     pdrag = { kind: li ? 'doneTask' : 'doneGroup', el: li || g, pointerId: e.pointerId, sx: e.clientX, sy: e.clientY, x: e.clientX, y: e.clientY, phase: 'press', t0: performance.now() };
   });
+  // Pressing while something is still springing into place: if it's that same item, pick it
+  // straight back up mid-flight; anything else, the settling item lands at once.
+  function regrab(e, el) {
+    const d = settling;
+    if (!d) return false;
+    if (d.el !== el) { settleDone(d); return false; }
+    settling = null;
+    landing = false;
+    Object.assign(d, {
+      pointerId: e.pointerId, x: e.clientX, y: e.clientY, phase: 'free', dropped: false, impacted: false,
+      gx: clamp(e.clientX - d.px, 0, d.w), gy: clamp(e.clientY - d.py, 0, d.h), t0: performance.now(),
+    });
+    d.ghost.style.setProperty('--lift-o', '1');
+    pdrag = d;
+    document.body.classList.add('is-dragging');
+    bin.show(d.kind.startsWith('done') ? 'shred' : 'bin');
+    return true;
+  }
+  // Swap the floating copy for the real item in the same frame, with no fade on the real
+  // one, so there's nothing to see.
+  function settleDone(d) {
+    cancelAnimationFrame(d.raf);
+    d.ghost.getAnimations().forEach(a => a.cancel());
+    d.el.style.transition = getComputedStyle(d.el).transition.replace(/opacity [^,]*/, 'opacity 0s');
+    d.el.classList.remove(KIND[d.kind].placeholder);
+    d.el.offsetWidth;
+    d.ghost.remove();
+    requestAnimationFrame(() => { d.el.style.transition = ''; });
+    if (settling === d) settling = null;
+    if (d.dropped) commitMove(d); else landing = false;
+  }
   addEventListener('pointermove', e => {
     if (!pdrag || e.pointerId !== pdrag.pointerId) return;
     pdrag.x = e.clientX; pdrag.y = e.clientY;
@@ -813,15 +848,7 @@
         jiggle(d.ghost, Math.abs(d.pvx) >= Math.abs(d.pvy) ? 'x' : 'y');
       }
       if (dist < .3 && (d.hold || 0) < .01 && Math.hypot(d.pvx, d.pvy) < 4 && Math.hypot(d.wx, d.wy) < .4 && !d.ghost.getAnimations().length) {
-        // Swap ghost for the real thing in the same frame, with no fade on the real one,
-        // so there's nothing to see.
-        d.el.style.transition = getComputedStyle(d.el).transition.replace(/opacity [^,]*/, 'opacity 0s');
-        d.el.classList.remove(KIND[d.kind].placeholder);
-        d.el.offsetWidth;
-        d.ghost.remove();
-        requestAnimationFrame(() => { d.el.style.transition = ''; });
-        settling = null;
-        if (d.dropped) commitMove(d);
+        settleDone(d);
         return;
       }
     } else {
@@ -942,9 +969,10 @@
       const h = p.offsetHeight;
       if (Math.abs(h - before[i]) < 1) return;
       p.style.overflow = 'hidden';
+      p.classList.add('growing');
       const a = p.animate([{ height: before[i] + 'px' }, { height: h + 'px' }], { duration: ms(PANEL_GROW_MS), easing: EASE_OUT });
       a.id = 'grow';
-      a.finished.then(() => { p.style.overflow = ''; }, () => {});
+      a.finished.then(() => { p.style.overflow = ''; p.classList.remove('growing'); }, () => {});
     });
     return out;
   }
@@ -1129,6 +1157,24 @@
       },
       centre,
       radius: () => btn.getBoundingClientRect().width / 2,
+      get shredding() { return shred; },
+      // Shredder at work: the strips judder as paper bits drop out underneath and fall away.
+      feed(now, bitsOnly) {
+        if (!shred) return;
+        if (!bitsOnly) lid.style.transform = `translate(0px, ${2.6 + 1.1 * Math.sin(now / 32)}px) scale(1, 1.3)`;
+        const c = centre(), r = btn.getBoundingClientRect().width / 58;
+        const bit = document.createElement('div');
+        bit.className = 'shred-bit';
+        const x = c.x + (Math.random() * 12 - 6) * r, y = c.y + 9 * r;
+        const fall = 46 + Math.random() * 44, drift = Math.random() * 26 - 13, spin = Math.random() * 300 - 150;
+        bit.style.height = (5 + Math.random() * 5).toFixed(1) + 'px';
+        document.body.appendChild(bit);
+        bit.animate([
+          { transform: `translate(${x}px, ${y}px) rotate(0deg)`, opacity: 1 },
+          { transform: `translate(${x + drift * .4}px, ${y + fall * .25}px) rotate(${spin * .3}deg)`, opacity: 1, offset: .3 },
+          { transform: `translate(${x + drift}px, ${y + fall}px) rotate(${spin}deg)`, opacity: 0 },
+        ], { duration: ms(650 + Math.random() * 350), easing: 'cubic-bezier(.4,0,.9,.6)' }).finished.then(() => bit.remove(), () => bit.remove());
+      },
       get open() { return shown ? open : 0; },
       // A last swell as it draws something in.
       inhale() {
@@ -1171,6 +1217,7 @@
   // the centre: radius r becomes sqrt(r² − K), with K growing over time.
   function swallow(d) {
     landing = true;
+    swallowing = true;
     cancelAnimationFrame(d.raf);
     d.ghost.getAnimations().forEach(a => a.cancel());
     bin.inhale();
@@ -1198,6 +1245,7 @@
     d.ghost.remove();
     const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
     const t0 = performance.now(), dur = ms(SWALLOW_MS + Math.min(rmax, 600) * .5);
+    let lastBit = 0;
     const step = now => {
       const t = clamp((now - t0) / dur, 0, 1);
       const K = rmax * rmax * Math.pow(t, 1.9);          // gentle start, then a hard pull
@@ -1213,9 +1261,12 @@
           `rotate(${-p.deg}deg) translate(${-p.lx}px, ${-p.ly}px)`;
         p.el.style.opacity = a.toFixed(3);
       }
+      if (bin.shredding && t > .08 && now - lastBit > 26) { lastBit = now; bin.feed(now); }
       if (t < 1) { requestAnimationFrame(step); return; }
+      if (bin.shredding) for (let i = 1; i <= 4; i++) setTimeout(() => bin.feed(performance.now(), true), i * 45);
       tiles.forEach(p => p.el.remove());
       landing = false;
+      swallowing = false;
       bin.close().then(() => bin.hide(560));
     };
     step(performance.now());
@@ -1527,10 +1578,11 @@
     else openNote(tab.dataset.id);
   });
   noteTabs.addEventListener('pointerdown', e => {
-    if (e.button !== 0 || landing || pdrag || settling) return;
+    if (e.button !== 0 || swallowing || pdrag) return;
     const tab = e.target.closest('.note-tab');
     if (!tab || tab.querySelector('.name.editing')) return;
     e.preventDefault();
+    if (regrab(e, tab)) return;
     pdrag = { kind: 'note', el: tab, pointerId: e.pointerId, sx: e.clientX, sy: e.clientY, x: e.clientX, y: e.clientY, phase: 'press' };
   });
   // A drag that pops a tab shouldn't also click it.
@@ -1650,12 +1702,11 @@
   // ===================== Settings: palette =====================
   // Every colour the app uses, per theme, editable as hex. Only changed colours are saved;
   // clearing a box puts that colour back to the default.
-  const PALETTE = [
-    ['page', 'Background'], ['sidebar', 'Sidebar'], ['panel', 'Lists'], ['task', 'Tasks'], ['task-hover', 'Task hover'],
-    ['card', 'Tabs'], ['surface', 'Compact tasks'], ['surface-hover', 'Compact hover'], ['text', 'Text'], ['muted', 'Muted text'],
-    ['ring', 'Checkbox'], ['line', 'Lines'], ['accent', 'Accent'], ['accent-soft', 'Accent tint'], ['danger', 'Delete'],
-  ];
+  // The five main colours. Every other shade (sidebar, tasks, hover, lines, muted text…)
+  // is tinted from these in the stylesheet.
+  const PALETTE = [['page', 'Background'], ['panel', 'Lists'], ['text', 'Text'], ['accent', 'Accent'], ['danger', 'Delete']];
   state.palette = { light: {}, dark: {}, ...(state.palette || {}) };
+  for (const m of ['light', 'dark']) state.palette[m] = Object.fromEntries(Object.entries(state.palette[m] || {}).filter(([k]) => PALETTE.some(p => p[0] === k)));
   const toHex = c => {
     c = c.trim();
     if (c.startsWith('#')) return normHex(c);
