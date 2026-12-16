@@ -1103,7 +1103,7 @@
     let lid = btn.querySelector('.can .lid'), icon = btn.querySelector('.can');
     let shown = false, open = 0, shred = false;
     // Bin: the lid tips open. Shredder: the paper strips feed out.
-    const lidAt = o => shred ? `translate(0px, ${2.2 * o}px) scale(1, ${1 + .3 * o})`
+    const lidAt = o => shred ? 'none'
       : `translate(${-1.2 * o}px, ${-2.6 * o}px) rotate(${-32 * o}deg)`;
     // The button floats above dragged items (they pass under it, into the bin); the fade
     // behind it stays below them.
@@ -1158,23 +1158,18 @@
       centre,
       radius: () => btn.getBoundingClientRect().width / 2,
       get shredding() { return shred; },
-      // Shredder at work: the strips judder as paper bits drop out underneath and fall away.
-      feed(now, bitsOnly) {
+      // Shredder at work: its strips (normally just peeking out under the slot) feed out
+      // in turn and drop away, staying inside the icon, until it's done.
+      shredStart() {
         if (!shred) return;
-        if (!bitsOnly) lid.style.transform = `translate(0px, ${2.6 + 1.1 * Math.sin(now / 32)}px) scale(1, 1.3)`;
-        const c = centre(), r = btn.getBoundingClientRect().width / 58;
-        const bit = document.createElement('div');
-        bit.className = 'shred-bit';
-        const x = c.x + (Math.random() * 12 - 6) * r, y = c.y + 9 * r;
-        const fall = 46 + Math.random() * 44, drift = Math.random() * 26 - 13, spin = Math.random() * 300 - 150;
-        bit.style.height = (5 + Math.random() * 5).toFixed(1) + 'px';
-        document.body.appendChild(bit);
-        bit.animate([
-          { transform: `translate(${x}px, ${y}px) rotate(0deg)`, opacity: 1 },
-          { transform: `translate(${x + drift * .4}px, ${y + fall * .25}px) rotate(${spin * .3}deg)`, opacity: 1, offset: .3 },
-          { transform: `translate(${x + drift}px, ${y + fall}px) rotate(${spin}deg)`, opacity: 0 },
-        ], { duration: ms(650 + Math.random() * 350), easing: 'cubic-bezier(.4,0,.9,.6)' }).finished.then(() => bit.remove(), () => bit.remove());
+        lid.querySelectorAll('path').forEach((el, i) => el.animate([
+          { transform: 'translateY(0) scaleY(1)', opacity: 1 },
+          { transform: 'translateY(0) scaleY(4.2)', opacity: 1, offset: .55 },
+          { transform: 'translateY(2px) scaleY(4.2)', opacity: .9, offset: .75 },
+          { transform: 'translateY(4px) scaleY(4.2)', opacity: 0 },
+        ], { duration: ms(440), delay: ms(i * 95), iterations: Infinity, easing: 'cubic-bezier(.45,0,.75,1)', id: 'shred' }));
       },
+      shredStop() { lid.querySelectorAll('path').forEach(el => el.getAnimations().forEach(a => { if (a.id === 'shred') a.cancel(); })); },
       get open() { return shown ? open : 0; },
       // A last swell as it draws something in.
       inhale() {
@@ -1245,7 +1240,7 @@
     d.ghost.remove();
     const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
     const t0 = performance.now(), dur = ms(SWALLOW_MS + Math.min(rmax, 600) * .5);
-    let lastBit = 0;
+    bin.shredStart();
     const step = now => {
       const t = clamp((now - t0) / dur, 0, 1);
       const K = rmax * rmax * Math.pow(t, 1.9);          // gentle start, then a hard pull
@@ -1261,9 +1256,8 @@
           `rotate(${-p.deg}deg) translate(${-p.lx}px, ${-p.ly}px)`;
         p.el.style.opacity = a.toFixed(3);
       }
-      if (bin.shredding && t > .08 && now - lastBit > 26) { lastBit = now; bin.feed(now); }
       if (t < 1) { requestAnimationFrame(step); return; }
-      if (bin.shredding) for (let i = 1; i <= 4; i++) setTimeout(() => bin.feed(performance.now(), true), i * 45);
+      bin.shredStop();
       tiles.forEach(p => p.el.remove());
       landing = false;
       swallowing = false;

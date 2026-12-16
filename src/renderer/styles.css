@@ -400,7 +400,7 @@ h1 > .wipe-out { -webkit-mask-image: linear-gradient(90deg, transparent 33%, #00
 .bin svg { grid-area: 1 / 1; width: 24px; height: 24px; overflow: visible; transform-origin: 50% 90%; }
 .bin .shredder, .bin.shred .can { display: none; }
 .bin.shred .shredder { display: block; }
-.bin .shredder .lid { transform-box: fill-box; transform-origin: 50% 0; }
+.bin .shredder .lid path { transform-box: fill-box; transform-origin: 50% 0; }
 .bin .lid { transform-box: fill-box; transform-origin: 0% 100%; }
 .bin.hot { color: var(--danger); }
 
@@ -494,5 +494,3 @@ h1 > .wipe-out { -webkit-mask-image: linear-gradient(90deg, transparent 33%, #00
 /* While a list stretches to take a dragged task, no scrollbar flashes up. */
 .panel.growing .panel-body { overflow: hidden; }
 
-/* Shredded paper falling out of the shredder */
-.shred-bit { position: fixed; left: 0; top: 0; z-index: 102; width: 2px; height: 7px; border-radius: 1px; background: var(--muted); pointer-events: none; }
