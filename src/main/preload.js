@@ -10,6 +10,8 @@ contextBridge.exposeInMainWorld('plannerDesktop', {
   checkForUpdates: () => ipcRenderer.invoke('planner:check-updates'),
   installUpdate: () => ipcRenderer.invoke('planner:install-update'),
   setCompact: compact => ipcRenderer.invoke('planner:set-compact', compact),
+  saveImage: (id, ext, bytes, thumb) => ipcRenderer.invoke('planner:image-save', { id, ext, bytes, thumb }),
+  pruneImages: keep => ipcRenderer.invoke('planner:image-prune', keep),
   setZoom: factor => webFrame.setZoomFactor(factor),
   onUpdateStatus: fn => ipcRenderer.on('planner:update-status', (_e, s) => fn(s)),
 });

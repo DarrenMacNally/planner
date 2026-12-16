@@ -1,11 +1,13 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain, shell, nativeTheme, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, nativeTheme, screen, protocol, net } = require('electron');
+const { pathToFileURL } = require('url');
 const fs = require('fs');
 const path = require('path');
 const log = require('electron-log/main');
 const { Store } = require('./store');
 const updates = require('./updates');
+const { Images, usedImageIds } = require('./images');
 
 log.initialize();
 log.transports.file.level = 'info';
@@ -13,12 +15,16 @@ log.transports.file.level = 'info';
 // PLANNER_DATA_DIR lets tests (and power users) point the app at another folder.
 if (process.env.PLANNER_DATA_DIR) app.setPath('userData', path.resolve(process.env.PLANNER_DATA_DIR));
 
+// Task pictures are served to the page as planner-img://img/<file>.
+protocol.registerSchemesAsPrivileged([{ scheme: 'planner-img', privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
+
 // One window only: opening Planner again focuses the existing window.
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   let win = null;
   let store = null;
+  let images = null;
 
   app.on('second-instance', () => {
     if (!win) return;
@@ -107,10 +113,23 @@ if (!app.requestSingleInstanceLock()) {
     readOnly: store.readOnly,
   }));
   ipcMain.handle('planner:open-data-folder', () => shell.openPath(store.dir));
+  ipcMain.handle('planner:image-save', (_e, { id, ext, bytes, thumb }) => images.save(id, ext, bytes, thumb));
+  // The page sends every picture id it still needs (tasks plus anything Ctrl+Z could bring back).
+  ipcMain.handle('planner:image-prune', (_e, keep) => {
+    if (store.readOnly) return [];
+    return images.prune([...(Array.isArray(keep) ? keep : []), ...usedImageIds(store.data)]);
+  });
 
   app.whenReady().then(() => {
     store = new Store(app.getPath('userData'), { appVersion: app.getVersion(), log });
     store.open();
+    images = new Images(app.getPath('userData'), { log });
+    if (!store.readOnly) images.prune(usedImageIds(store.data));
+    protocol.handle('planner-img', req => {
+      const file = images.file(decodeURIComponent(new URL(req.url).pathname.slice(1)));
+      if (!file || !fs.existsSync(file)) return new Response('', { status: 404 });
+      return net.fetch(pathToFileURL(file).toString());
+    });
     log.info(`[main] Planner ${app.getVersion()} started, data at ${store.file}`);
     createWindow();
     updates.init({ getWindow: () => win, store, log });

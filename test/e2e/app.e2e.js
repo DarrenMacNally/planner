@@ -21,6 +21,11 @@ const path = require('path');
     meta: { appVersion: '0.2.0' },
   }));
   fs.writeFileSync(path.join(dir, 'window-state.json'), JSON.stringify({ width: 1240, height: 760 }));
+  // A leftover picture no task uses: removed on launch.
+  fs.mkdirSync(path.join(dir, 'images'));
+  const orphan = path.join(dir, 'images', 'orphan123.png');
+  fs.writeFileSync(orphan, 'x');
+  fs.utimesSync(orphan, new Date(2020, 0, 1), new Date(2020, 0, 1));
 
   const launch = () => electron.launch({
     executablePath: require('electron'),
@@ -33,6 +38,8 @@ const path = require('path');
   let win = await app.firstWindow();
   await win.waitForSelector('.panel .task');
   await win.waitForTimeout(700);
+
+  assert.ok(!fs.existsSync(orphan), 'unused picture removed on launch');
 
   // Existing tasks show up in the first list.
   assert.deepEqual(await titles(win, '.panel[data-list="L1"] .title'), ['Book dentist', 'Renew car insurance']);
@@ -214,6 +221,32 @@ const path = require('path');
   await win.click('.nav-item[data-page="tasks"]');
   await win.waitForTimeout(700);
 
+  // Paste a picture onto a task: saved as a file, shown under the text, click to enlarge.
+  await win.hover('.task[data-id="a"]');
+  await win.evaluate(async () => {
+    const c = new OffscreenCanvas(1200, 800), g = c.getContext('2d');
+    const grad = g.createLinearGradient(0, 0, 1200, 800); grad.addColorStop(0, '#4f7cff'); grad.addColorStop(1, '#ffcf3f');
+    g.fillStyle = grad; g.fillRect(0, 0, 1200, 800);
+    const dt = new DataTransfer();
+    dt.items.add(new File([await c.convertToBlob({ type: 'image/png' })], 'shot.png', { type: 'image/png' }));
+    document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+  });
+  await win.waitForFunction(() => { const i = document.querySelector('.task[data-id="a"] .pic'); return i && i.naturalWidth > 0; });
+  const picId = await win.evaluate(() => __planner.state.lists[0].tasks.find(t => t.id === 'a').image.id);
+  assert.ok(fs.existsSync(path.join(dir, 'images', picId + '.png')));
+  assert.ok(fs.existsSync(path.join(dir, 'images', picId + '.thumb.webp')));
+  await win.waitForTimeout(500);
+  await shot(win, 'picture');
+  await win.mouse.move(0, 0);
+  await win.click('.task[data-id="a"] .pic');
+  await win.waitForTimeout(650);
+  assert.equal(await win.locator('.pic-view').count(), 1);
+  await shot(win, 'picture-open');
+  await win.mouse.click(30, 700);
+  await win.waitForTimeout(600);
+  assert.equal(await win.locator('.pic-view').count(), 0);
+  assert.equal(await win.locator('.task.editing').count(), 0);
+
   // Ctrl+scroll zooms everything, within 75%..150%.
   const zoomBy = async (notches) => {
     await win.mouse.move(700, 400);
@@ -246,6 +279,7 @@ const path = require('path');
   assert.deepEqual(saved.lists[1].tasks.filter(t => !t.done).map(t => t.title), ['Bread']);
   assert.deepEqual(saved.lists[1].tasks.filter(t => t.done).map(t => t.title), ['Oat milk']);
   assert.deepEqual(saved.notes.map(n => n.title), ['Note 1', 'Ideas']);
+  assert.equal(saved.lists[0].tasks.find(t => t.id === 'a').image.id, picId);
   assert.match(saved.notes[0].html, /Plan <b>trip 🎉<\/b>/);
 
   // Reopen: everything is still there, including the narrow size.

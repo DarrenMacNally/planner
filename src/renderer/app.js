@@ -112,7 +112,8 @@
   }
 
   const state = loadState();
-  const save = () => storage.save(state);
+  const save = () => { storage.save(state); schedulePrune(); };
+  function schedulePrune() { setTimeout(() => pics.prune(), 0); }
   const listById = id => state.lists.find(l => l.id === id);
   function taskLoc(id) {
     for (const list of state.lists) {
@@ -144,6 +145,7 @@
       '';
     li.querySelector('.title').textContent = task.title;
     if (task.done) li.querySelector('.meta').textContent = fmtDone(task.completedAt);
+    if (task.image) { li.classList.add('has-pic'); li.appendChild(pics.el(task.image)); }
     return li;
   }
 
@@ -619,17 +621,19 @@
     const li = e.target.closest('.task');
     if (!li) return;
     if (e.target.closest('.check')) toggleTask(li);
+    else if (quickClick && e.target.closest('.pic')) pics.open(e.target.closest('.pic'));
     else if (quickClick && !li.classList.contains('editing')) startTaskEdit(li, { x: e.clientX, y: e.clientY }); // a plain click edits the title
   });
   board.addEventListener('dblclick', e => {
     const li = e.target.closest('.task');
-    if (li && !e.target.closest('button')) startTaskEdit(li);
+    if (li && !e.target.closest('button, .pic')) startTaskEdit(li);
   });
   doneWrap.addEventListener('click', e => {
     const li = e.target.closest('.task');
     if (!li) return;
     if (e.target.closest('.check')) toggleTask(li);
     else if (e.target.closest('.del')) deleteTask(li);
+    else if (e.target.closest('.pic')) pics.open(e.target.closest('.pic'));
   });
 
   // ---- Theme ----
@@ -1411,6 +1415,208 @@
         if (!raf) raf = requestAnimationFrame(step);
       },
     };
+  })();
+
+  // ===================== Task pictures =====================
+  // Paste a picture (Ctrl+V, under 2MB) while editing or hovering a task and it shows
+  // under the task's text, cropped to the task's width. Click it to enlarge; click again
+  // (or anywhere) to put it back. The desktop app keeps pictures as files next to the
+  // data file (src/main/images.js); the browser preview keeps them in IndexedDB.
+  const pics = (() => {
+    const MAX = 2 * 1024 * 1024, THUMB_W = 900, THUMB_RATIO = .7;
+    const TYPES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/bmp': 'bmp' };
+    const urls = new Map();
+    const fileName = (img, thumb) => thumb && img.thumb ? `${img.id}.thumb.webp` : `${img.id}.${img.ext}`;
+    let dbp = null;
+    const db = () => dbp || (dbp = new Promise((res, rej) => {
+      const r = indexedDB.open('planner-images', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('files');
+      r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+    }));
+    const idb = (mode, fn) => db().then(d => new Promise((res, rej) => {
+      const tx = d.transaction('files', mode), req = fn(tx.objectStore('files'));
+      tx.oncomplete = () => res(req && req.result); tx.onerror = () => rej(tx.error);
+    }));
+
+    // Point an <img> at a stored picture (the smaller copy when `thumb`).
+    function show(el, img, thumb) {
+      const n = fileName(img, thumb);
+      if (desktop) { el.src = 'planner-img://img/' + n; return; }
+      if (urls.has(n)) { el.src = urls.get(n); return; }
+      idb('readonly', s => s.get(n)).then(blob => {
+        if (!blob) return;
+        if (!urls.has(n)) urls.set(n, URL.createObjectURL(blob));
+        el.src = urls.get(n);
+      }).catch(() => {});
+    }
+    const imageFrom = data => {
+      for (const item of (data && data.items) || []) if (item.kind === 'file' && TYPES[item.type]) return item.getAsFile();
+      return null;
+    };
+
+    // Store a pasted file. Big pictures also get a small copy (the middle band the task shows).
+    async function add(file) {
+      const ext = TYPES[file.type];
+      if (!ext || file.size > MAX) return null;
+      const bmp = await createImageBitmap(file).catch(() => null);
+      if (!bmp) return null;
+      const id = uid().replace(/[^a-z0-9]/g, '');
+      const meta = { id, ext, w: bmp.width, h: bmp.height, thumb: false };
+      let thumb = null;
+      if (ext !== 'gif' && (bmp.width > THUMB_W || file.size > 200 * 1024)) {
+        const w = Math.min(THUMB_W, bmp.width), scale = w / bmp.width;
+        const h = Math.min(Math.round(bmp.height * scale), Math.round(w * THUMB_RATIO));
+        const sh = h / scale, sy = (bmp.height - sh) / 2;
+        const c = new OffscreenCanvas(w, h);
+        const g = c.getContext('2d'); g.imageSmoothingQuality = 'high';
+        g.drawImage(bmp, 0, sy, bmp.width, sh, 0, 0, w, h);
+        thumb = await c.convertToBlob({ type: 'image/webp', quality: .88 }).catch(() => null);
+        meta.thumb = !!thumb;
+      }
+      bmp.close();
+      try {
+        if (desktop) {
+          await desktop.saveImage(id, ext, new Uint8Array(await file.arrayBuffer()), thumb ? new Uint8Array(await thumb.arrayBuffer()) : null);
+        } else {
+          urls.set(fileName(meta, false), URL.createObjectURL(file));
+          if (thumb) urls.set(fileName(meta, true), URL.createObjectURL(thumb));
+          await idb('readwrite', s => { s.put(file, fileName(meta, false)); if (thumb) s.put(thumb, fileName(meta, true)); });
+        }
+      } catch (e) { console.warn('[Planner] picture not saved', e); return null; }
+      return meta;
+    }
+
+    // Pictures no task uses (and Ctrl+Z can't bring back) are deleted.
+    function keepIds() {
+      const ids = new Set(), seen = new Set();
+      const walk = (v, depth) => {
+        if (!v || typeof v !== 'object' || depth > 6 || seen.has(v) || v instanceof Node) return;
+        seen.add(v);
+        if (v.image && typeof v.image.id === 'string') ids.add(v.image.id);
+        for (const k in v) walk(v[k], depth + 1);
+      };
+      state.lists.forEach(l => l.tasks.forEach(t => t.image && ids.add(t.image.id)));
+      walk(undoStack, 0);
+      return [...ids];
+    }
+    let pruneTimer = 0;
+    function prune() {
+      clearTimeout(pruneTimer);
+      pruneTimer = setTimeout(async () => {
+        const keep = new Set(keepIds());
+        try {
+          if (desktop) { if (desktop.pruneImages) await desktop.pruneImages([...keep]); return; }
+          const names = await idb('readonly', s => s.getAllKeys());
+          const gone = (names || []).filter(n => !keep.has(n.split('.')[0]));
+          if (gone.length) await idb('readwrite', s => gone.forEach(n => { s.delete(n); if (urls.has(n)) { URL.revokeObjectURL(urls.get(n)); urls.delete(n); } }));
+        } catch (e) { console.warn('[Planner] picture clean-up failed', e); }
+      }, 4000);
+    }
+
+    // The picture strip on a task row.
+    function el(img) {
+      const p = document.createElement('img');
+      p.className = 'pic';
+      p.alt = '';
+      p.draggable = false;
+      p.decoding = 'async';
+      show(p, img, true);
+      return p;
+    }
+
+    // Paste onto the task being edited, or the one under the pointer.
+    document.addEventListener('paste', async e => {
+      const file = imageFrom(e.clipboardData);
+      if (!file) return;
+      const a = document.activeElement;
+      if (a && a.closest && a.closest('.note-editor')) return;
+      const li = (a && a.closest && a.closest('.task')) || document.querySelector('.task:hover');
+      if (!li || li.classList.contains('leaving') || !taskLoc(li.dataset.id)) return;
+      e.preventDefault();
+      if (file.size > MAX) { jiggle(li, 'x'); return; }
+      const meta = await add(file);
+      const loc = taskLoc(li.dataset.id);
+      if (!meta || !loc) return;
+      loc.task.image = meta;
+      save();
+      if (li.isConnected) attach(li, meta);
+    }, true);
+
+    // Grow the row smoothly to make room, then fade the picture in.
+    async function attach(li, meta) {
+      const pic = el(meta);
+      try { await pic.decode(); } catch (e) {}
+      const from = li.offsetHeight;
+      li.querySelector('.pic')?.remove();
+      li.classList.add('has-pic');
+      li.appendChild(pic);
+      const to = li.offsetHeight;
+      li.style.overflow = 'hidden';
+      li.animate([{ height: from + 'px' }, { height: to + 'px' }], { duration: ms(420), easing: EASE_OUT })
+        .finished.then(() => { li.style.overflow = ''; }, () => {});
+      pic.animate([{ opacity: 0, transform: 'scale(.96)' }, { opacity: 1, transform: 'none' }], { duration: ms(420), delay: ms(80), easing: EASE_OUT, fill: 'backwards' });
+    }
+
+    // ---- Enlarged view: the picture lifts out of its task into the middle of the window.
+    let view = null;
+    const MARGIN = 56;
+    function bigRect(meta) {
+      const W = innerWidth - MARGIN * 2, H = innerHeight - MARGIN * 2;
+      const s = Math.min(W / meta.w, H / meta.h, 2);
+      const w = meta.w * s, h = meta.h * s;
+      return { left: (innerWidth - w) / 2, top: (innerHeight - h) / 2, width: w, height: h };
+    }
+    const frame = (r, radius) => ({ left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px', borderRadius: radius });
+    async function open(pic) {
+      if (view) return;
+      const li = pic.closest('.task'), loc = li && taskLoc(li.dataset.id);
+      if (!loc || !loc.task.image) return;
+      const meta = loc.task.image;
+      const box = document.createElement('div');
+      box.className = 'pic-view';
+      const img = document.createElement('img');
+      img.alt = ''; img.draggable = false;
+      img.src = pic.currentSrc || pic.src;   // the small copy shows at once…
+      box.appendChild(img);
+      const r = pic.getBoundingClientRect(), radius = getComputedStyle(pic).borderRadius;
+      Object.assign(box.style, frame(r, radius));
+      document.body.appendChild(box);
+      view = { box, pic, meta, radius };
+      pic.style.visibility = 'hidden';
+      const full = new Image();             // …then the full picture swaps in
+      full.onload = () => { if (view && view.box === box) img.src = full.src; };
+      show(full, meta, false);
+      view.anim = box.animate([{ ...frame(r, radius), boxShadow: '0 0 0 rgba(0,0,0,0)' }, { ...frame(bigRect(meta), '16px'), boxShadow: '0 24px 70px rgba(0,0,0,.22)' }],
+        { duration: ms(520), easing: EASE_OUT, fill: 'forwards' });
+    }
+    function close() {
+      if (!view) return;
+      const { box, pic, radius } = view;
+      view = null;
+      const cur = box.getBoundingClientRect();
+      box.getAnimations().forEach(a => a.cancel());
+      Object.assign(box.style, frame(cur, getComputedStyle(box).borderRadius));
+      box.classList.add('closing');
+      const home = pic.isConnected && pic.getBoundingClientRect();
+      const done = () => { box.remove(); pic.style.visibility = ''; };
+      if (!home || !home.width) {
+        box.animate([{ opacity: 1 }, { opacity: 0, transform: 'scale(.96)' }], { duration: ms(220), fill: 'forwards' }).finished.then(done, done);
+        return;
+      }
+      box.animate([{ ...frame(cur, '16px'), boxShadow: '0 24px 70px rgba(0,0,0,.22)' }, { ...frame(home, radius), boxShadow: '0 0 0 rgba(0,0,0,0)' }],
+        { duration: ms(440), easing: EASE_OUT, fill: 'forwards' }).finished.then(done, done);
+    }
+    // While enlarged, the first click anywhere only puts it back.
+    addEventListener('pointerdown', e => {
+      if (!view || e.button !== 0) return;
+      e.preventDefault(); e.stopPropagation();
+      close();
+      addEventListener('click', ev => { ev.stopPropagation(); ev.preventDefault(); }, { capture: true, once: true });
+    }, true);
+    addEventListener('keydown', e => { if (view && e.key === 'Escape') { e.stopPropagation(); close(); } }, true);
+    addEventListener('resize', () => { if (view && view.anim) { const r = bigRect(view.meta); Object.assign(view.box.style, frame(r, '16px')); view.anim.cancel(); view.box.style.boxShadow = '0 24px 70px rgba(0,0,0,.22)'; } });
+
+    return { el, open, prune, isOpen: () => !!view };
   })();
 
   // ===================== Notes =====================
