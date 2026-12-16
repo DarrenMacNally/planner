@@ -20,13 +20,14 @@
   const NARROW_QUERY       = '(max-width: 760px)'; // below this width, show the compact one-list view
   const PANEL_TEAR_PX      = 150;  // how far you pull a list before it pops off the board
   const TASK_TEAR_PX       = 110;  // same for a task
-  const UNDO_LIMIT         = 1;    // Ctrl+Z undoes the last action only
+  const UNDO_LIMIT         = 10;   // how many actions Ctrl+Z remembers
   const ROW_GAP_PX         = 44;   // space between rows of lists in a tall window
   const TAB_TEAR_PX        = 70;   // how far a note tab stretches before it pops free
   const BIN_HIT_PX         = 129;  // let go within this distance of the bin's centre to delete
   const BIN_REACH_PX       = 200;  // the lid starts lifting this far outside that
   const BIN_GROW           = .3;   // how much the bin swells when something is over it
   const PANEL_W_DEFAULT    = 360;  // list width (Settings), in px
+  const NOTE_SIZES         = { title: 26, subtitle: 20, normal: 15 }; // Notepad text sizes (Settings), in px
   const PANEL_W_MIN        = 240;
   const PANEL_W_MAX        = 640;
   const ZOOM_MIN           = .75;  // Ctrl+scroll zoom range
@@ -107,7 +108,8 @@
       notes,
       activeNoteId: notes.some(n => n.id === s.activeNoteId) ? s.activeNoteId : (notes[0] ? notes[0].id : null),
       ui: { ...ui, page: ['done', 'notes'].includes(ui.page) ? ui.page : 'tasks', zoom: clamp(+ui.zoom || 1, ZOOM_MIN, ZOOM_MAX),
-        panelWidth: clamp(Math.round(+ui.panelWidth || PANEL_W_DEFAULT), PANEL_W_MIN, PANEL_W_MAX) },
+        panelWidth: clamp(Math.round(+ui.panelWidth || PANEL_W_DEFAULT), PANEL_W_MIN, PANEL_W_MAX),
+        noteSizes: Object.fromEntries(Object.entries(NOTE_SIZES).map(([k, d]) => [k, clamp(Math.round(+(ui.noteSizes || {})[k] || d), 8, 72)])) },
     };
   }
 
@@ -1766,7 +1768,8 @@
 
   // ---- Toolbar: [Type] B I [size] | emoji highlight code | bullets link
   const typePop = $('typePop'), linkPop = $('linkPop'), linkInput = $('linkInput'), sizeInput = $('noteSize');
-  const SIZE_MIN = 8, SIZE_MAX = 48, SIZE_BASE = 15;
+  const SIZE_MIN = 8, SIZE_MAX = 48;
+  const normalSize = () => state.ui.noteSizes.normal;
   let savedRange = null;
   const inEditor = n => !!n && noteEditor.contains(n);
   const selRange = () => { const s = getSelection(); return s.rangeCount && inEditor(s.anchorNode) ? s.getRangeAt(0) : null; };
@@ -1780,7 +1783,8 @@
   function noteChanged() { noteEditor.dispatchEvent(new Event('input')); updateTools(); }
   function applyBaseSize() {
     const note = noteById(state.activeNoteId);
-    noteEditor.style.setProperty('--note-size', (note && note.fontSize || SIZE_BASE) + 'px');
+    if (note && note.fontSize) noteEditor.style.setProperty('--note-size', note.fontSize + 'px');
+    else noteEditor.style.removeProperty('--note-size');
   }
   const sizeHere = () => Math.round(parseFloat(getComputedStyle(caretEl() || noteEditor).fontSize));
 
@@ -1795,7 +1799,7 @@
         else if (c === 'highlight') on = !!upTo(at, 'mark');
         else if (c === 'code') on = !!upTo(at, 'pre');
         else if (c === 'link') on = !!upTo(at, 'a');
-        else if (['bold', 'italic', 'insertUnorderedList'].includes(c)) try { on = document.queryCommandState(c); } catch (e) {}
+        else if (['bold', 'italic', 'insertUnorderedList'].includes(c) && !upTo(at, 'pre')) try { on = document.queryCommandState(c); } catch (e) {}
       }
       b.classList.toggle('on', on);
     });
@@ -1820,9 +1824,8 @@
     const b = e.target.closest('button');
     if (!b) return;
     restoreRange();
-    document.execCommand('formatBlock', false, b.dataset.block);
+    setBlock(b.dataset.block.toLowerCase());
     closePops();
-    noteChanged();
   });
 
   // Text size: with text selected it sizes that text; otherwise the whole page.
@@ -1835,7 +1838,7 @@
     if (r && !r.collapsed) {
       document.execCommand('styleWithCSS', false, false);
       document.execCommand('fontSize', false, '7');
-      const base = parseFloat(noteEditor.style.getPropertyValue('--note-size')) || SIZE_BASE, made = [];
+      const base = parseFloat(getComputedStyle(noteEditor).getPropertyValue('--note-size')) || normalSize(), made = [];
       noteEditor.querySelectorAll('font[size="7"]').forEach(f => {
         const span = document.createElement('span');
         span.style.fontSize = `calc(var(--note-size) * ${+(px / base).toFixed(4)})`;
@@ -1846,7 +1849,7 @@
       });
       if (made.length) { const l = made[made.length - 1], nr = document.createRange(); nr.setStart(made[0], 0); nr.setEnd(l, l.childNodes.length); getSelection().removeAllRanges(); getSelection().addRange(nr); }
     } else {
-      note.fontSize = px === SIZE_BASE ? undefined : px;
+      note.fontSize = px === normalSize() ? undefined : px;
       if (!note.fontSize) delete note.fontSize;
       applyBaseSize();
     }
@@ -1857,7 +1860,7 @@
   sizeInput.addEventListener('focus', () => { savedRange = savedRange; sizeInput.select(); });
   sizeInput.addEventListener('keydown', e => {
     if (e.key === 'Enter') { e.preventDefault(); const v = parseInt(sizeInput.value, 10); if (v) setSize(v); else updateTools(); }
-    else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); setSize((parseInt(sizeInput.value, 10) || SIZE_BASE) + (e.key === 'ArrowUp' ? 1 : -1)); sizeInput.focus(); }
+    else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); setSize((parseInt(sizeInput.value, 10) || normalSize()) + (e.key === 'ArrowUp' ? 1 : -1)); sizeInput.focus(); }
     else if (e.key === 'Escape') restoreRange();
   });
   sizeInput.addEventListener('blur', () => setTimeout(updateTools));
@@ -1893,10 +1896,85 @@
 
   // Code: turns the line(s) into a code block. Lightly coloured as you type
   // (HTML when it starts with "<", otherwise C# / JavaScript).
+  // Selection as character positions, so it survives lines being rebuilt.
+  function saveSel() {
+    const r = selRange();
+    if (!r) return null;
+    const at = (node, off) => { const x = document.createRange(); x.selectNodeContents(noteEditor); x.setEnd(node, off); return x.toString().length; };
+    return { start: at(r.startContainer, r.startOffset), end: at(r.endContainer, r.endOffset) };
+  }
+  function pointAt(pos) {
+    const walk = document.createTreeWalker(noteEditor, NodeFilter.SHOW_TEXT);
+    let n, last = null;
+    while ((n = walk.nextNode())) { if (pos <= n.length) return [n, pos]; pos -= n.length; last = n; }
+    return last ? [last, last.length] : [noteEditor, noteEditor.childNodes.length];
+  }
+  function restoreSel(sv) {
+    if (!sv) return;
+    const r = document.createRange();
+    r.setStart(...pointAt(sv.start)); r.setEnd(...pointAt(sv.end));
+    getSelection().removeAllRanges(); getSelection().addRange(r);
+  }
+  // The top-level lines the selection touches. Loose text at the top level gets its own line first.
+  function selectedBlocks() {
+    if (!noteEditor.firstChild) { const d = document.createElement('div'); d.appendChild(document.createElement('br')); noteEditor.appendChild(d); const r = document.createRange(); r.setStart(d, 0); getSelection().removeAllRanges(); getSelection().addRange(r); }
+    const sv = saveSel();
+    let run = [], moved = false;
+    const flush = () => { if (!run.length) return; const d = document.createElement('div'); run[0].before(d); run.forEach(n => d.appendChild(n)); run = []; moved = true; };
+    for (const n of [...noteEditor.childNodes]) {
+      const inline = n.nodeType === 3 || (n.nodeType === 1 && !/^(DIV|P|H1|H2|H3|PRE|UL|OL|BLOCKQUOTE)$/.test(n.nodeName));
+      if (!inline) { flush(); continue; }
+      run.push(n);
+      if (n.nodeName === 'BR') flush();
+    }
+    flush();
+    if (moved) restoreSel(sv);
+    const r = selRange();
+    if (!r) return [];
+    return [...noteEditor.children].filter(b => r.intersectsNode(b));
+  }
+  // Title / Subtitle / Normal: swaps the line's style (never stacks), and clears sizes set by hand.
+  function setBlock(tag) {
+    const blocks = selectedBlocks();
+    const sv = saveSel();
+    for (const b of blocks) {
+      if (/^(UL|OL|PRE)$/.test(b.tagName)) continue;
+      const nb = document.createElement(tag);
+      while (b.firstChild) nb.appendChild(b.firstChild);
+      nb.querySelectorAll('h1, h2, h3').forEach(h => h.replaceWith(...h.childNodes));
+      nb.querySelectorAll('[style*="font-size"]').forEach(x => { x.style.removeProperty('font-size'); if (!x.getAttribute('style')) x.removeAttribute('style'); });
+      nb.querySelectorAll('span:not([class]):not([style])').forEach(x => x.replaceWith(...x.childNodes));
+      if (!nb.firstChild) nb.appendChild(document.createElement('br'));
+      b.replaceWith(nb);
+    }
+    restoreSel(sv);
+    noteChanged();
+  }
+  // A line's words, with its line breaks.
+  function blockText(el) {
+    let out = '';
+    const walk = n => {
+      for (const c of n.childNodes) {
+        if (c.nodeType === 3) out += c.data;
+        else if (c.nodeName === 'BR') out += '\n';
+        else if (c.nodeType === 1) {
+          const blk = /^(DIV|P|LI|H1|H2|H3)$/.test(c.nodeName);
+          if (blk && out && !out.endsWith('\n')) out += '\n';
+          walk(c);
+          if (blk && !out.endsWith('\n')) out += '\n';
+        }
+      }
+    };
+    walk(el);
+    return out.replace(/\n$/, '');
+  }
+  const preText = pre => pre.textContent.replace(/\n$/, '');
   function toggleCode() {
-    const pre = selRange() && upTo(selRange().startContainer, 'pre');
+    const r = selRange();
+    if (!r) return;
+    const pre = upTo(r.startContainer, 'pre');
     if (pre) {
-      const lines = pre.textContent.replace(/\n$/, '').split('\n');
+      const lines = preText(pre).split('\n');
       const frag = document.createDocumentFragment();
       for (const l of lines) { const d = document.createElement('div'); if (l) d.textContent = l; else d.appendChild(document.createElement('br')); frag.appendChild(d); }
       const firstLine = frag.firstChild;
@@ -1904,18 +1982,21 @@
       const nr = document.createRange(); nr.selectNodeContents(firstLine); nr.collapse(false);
       getSelection().removeAllRanges(); getSelection().addRange(nr);
     } else {
-      document.execCommand('formatBlock', false, 'PRE');
-      const p = selRange() && upTo(selRange().startContainer, 'pre');
-      if (p) {
-        // Neighbouring code lines become one block.
-        while (p.nextElementSibling && p.nextElementSibling.tagName === 'PRE') {
-          const n = p.nextElementSibling; p.append('\n' + n.textContent); n.remove();
-        }
-        colourCode(p);
-      }
+      // Every selected line goes into one block, one line each.
+      const blocks = selectedBlocks();
+      if (!blocks.length) return;
+      const text = blocks.map(b => b.tagName === 'PRE' ? preText(b) : blockText(b)).join('\n');
+      const p = document.createElement('pre');
+      p.textContent = text;
+      blocks[0].replaceWith(p);
+      blocks.slice(1).forEach(b => b.remove());
+      const nr = document.createRange(); nr.selectNodeContents(p); nr.collapse(false);
+      getSelection().removeAllRanges(); getSelection().addRange(nr);
+      colourCode(p);
     }
     noteChanged();
   }
+
   const KEYWORDS = new Set(('abstract as async await base bool break byte case catch char class const continue decimal default delegate delete do double ' +
     'else enum event explicit export extends false finally fixed float for foreach from function get if implicit import in int interface internal is let ' +
     'lock long namespace new null object of operator out override params private protected public readonly ref return sbyte sealed set short sizeof ' +
@@ -1942,6 +2023,7 @@
     let caret = -1;
     if (r && pre.contains(r.startContainer)) { const pr = document.createRange(); pr.selectNodeContents(pre); pr.setEnd(r.startContainer, r.startOffset); caret = pr.toString().length; }
     pre.innerHTML = codeHtml(text) + (text.endsWith('\n') || !text ? '<br>' : '');
+    pre.dataset.lines = text.split('\n').map((_, i) => i + 1).join('\n');
     if (caret < 0) return;
     const walk = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
     let n, left = caret, nr = document.createRange();
@@ -2028,7 +2110,7 @@
     if (c === 'type') { typePop.classList.contains('open') ? closePops() : openPop(typePop, b); return; }
     if (c === 'link') { linkPop.classList.contains('open') ? closePops() : openLinkPop(b); return; }
     closePops();
-    if (c === 'smaller' || c === 'bigger') { setSize((parseInt(sizeInput.value, 10) || SIZE_BASE) + (c === 'bigger' ? 1 : -1)); return; }
+    if (c === 'smaller' || c === 'bigger') { setSize((parseInt(sizeInput.value, 10) || normalSize()) + (c === 'bigger' ? 1 : -1)); return; }
     if (c === 'highlight') { toggleHighlight(); return; }
     if (c === 'code') { toggleCode(); return; }
     document.execCommand(c);
@@ -2056,7 +2138,10 @@
   // Pasting brings the words, not other apps' styling.
   noteEditor.addEventListener('paste', e => {
     e.preventDefault();
-    document.execCommand('insertText', false, e.clipboardData.getData('text/plain'));
+    const text = e.clipboardData.getData('text/plain');
+    const r = selRange();
+    if (r && upTo(r.startContainer, 'pre')) insertInCode(text.replace(/\r\n?/g, '\n'));
+    else document.execCommand('insertText', false, text);
   });
   noteAdd.addEventListener('click', addNote);
   noteTabs.addEventListener('click', e => {
@@ -2186,6 +2271,25 @@
   }
   widthInput.addEventListener('change', commitWidth);
   widthInput.addEventListener('keydown', e => { if (e.key === 'Enter') widthInput.blur(); });
+
+  // ===================== Settings: notepad text sizes =====================
+  const applyNoteSizes = () => {
+    const z = state.ui.noteSizes;
+    root.style.setProperty('--note-title', z.title + 'px');
+    root.style.setProperty('--note-subtitle', z.subtitle + 'px');
+    root.style.setProperty('--note-normal', z.normal + 'px');
+  };
+  document.querySelectorAll('[data-note-size]').forEach(input => {
+    const key = input.dataset.noteSize;
+    input.value = state.ui.noteSizes[key];
+    input.addEventListener('change', () => {
+      const v = Math.round(+input.value);
+      if (v) { state.ui.noteSizes[key] = clamp(v, 8, 72); applyNoteSizes(); save(); }
+      input.value = state.ui.noteSizes[key];
+    });
+    input.addEventListener('keydown', e => { if (e.key === 'Enter') input.blur(); });
+  });
+  applyNoteSizes();
 
   // ===================== Settings: palette =====================
   // Every colour the app uses, per theme, editable as hex. Only changed colours are saved;

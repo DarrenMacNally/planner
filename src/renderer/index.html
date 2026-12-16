@@ -96,6 +96,7 @@
               <button type="button" data-cmd="type" class="type-btn" aria-label="Text style"><svg viewBox="0 0 24 24"><path d="M5 18L10 6l5 12M6.8 14h6.4"/><path d="M17 10.5l2 2 2-2"/></svg></button>
               <button type="button" data-cmd="bold" aria-label="Bold"><svg viewBox="0 0 24 24"><path d="M7.5 5h5.2a3.4 3.4 0 0 1 0 6.8H7.5zM7.5 11.8h6.2a3.6 3.6 0 0 1 0 7.2H7.5z"/></svg></button>
               <button type="button" data-cmd="italic" aria-label="Italic"><svg viewBox="0 0 24 24"><path d="M10.5 5h7M6.5 19h7M14 5l-4 14"/></svg></button>
+              <span class="sep"></span>
               <div class="size-box">
                 <button type="button" data-cmd="smaller" aria-label="Smaller text"><svg viewBox="0 0 24 24"><path d="M7 12h10"/></svg></button>
                 <input id="noteSize" type="text" inputmode="numeric" maxlength="2" aria-label="Text size">
@@ -146,6 +147,12 @@
               <label for="panelWidth">List width</label>
               <input class="pill-input" id="panelWidth" type="number" min="240" max="640" step="10" inputmode="numeric">
             </div>
+          </section>
+          <section class="settings-group">
+            <h3>Notepad</h3>
+            <div class="setting"><label for="noteTitleSize">Title</label><input class="pill-input" id="noteTitleSize" data-note-size="title" type="number" min="8" max="72" inputmode="numeric"></div>
+            <div class="setting"><label for="noteSubtitleSize">Subtitle</label><input class="pill-input" id="noteSubtitleSize" data-note-size="subtitle" type="number" min="8" max="72" inputmode="numeric"></div>
+            <div class="setting"><label for="noteNormalSize">Normal</label><input class="pill-input" id="noteNormalSize" data-note-size="normal" type="number" min="8" max="72" inputmode="numeric"></div>
           </section>
           <section class="settings-group">
             <h3>About</h3>

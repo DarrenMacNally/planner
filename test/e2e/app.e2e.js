@@ -127,13 +127,10 @@ const path = require('path');
   await win.waitForTimeout(1400);
   assert.deepEqual(await titles(win, '.panel-name'), ['Groceries', 'Tasks']);
 
-  // Ctrl+Z puts the lists back. Only the last action can be undone, so a second press does nothing.
+  // Ctrl+Z puts the lists back.
   await win.click('#pageTitle');
   await win.keyboard.press('Control+z');
   await win.waitForTimeout(700);
-  assert.deepEqual(await titles(win, '.panel-name'), ['Tasks', 'Groceries']);
-  await win.keyboard.press('Control+z');
-  await win.waitForTimeout(800);
   assert.deepEqual(await titles(win, '.panel-name'), ['Tasks', 'Groceries']);
   assert.deepEqual(await titles(win, '.panel[data-list="L1"] .title'), ['Book dentist', 'Renew car insurance']);
   assert.deepEqual(await groceries.locator('.title').allTextContents(), ['Bread']);
