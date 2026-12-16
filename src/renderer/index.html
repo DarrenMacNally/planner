@@ -93,11 +93,28 @@
           </div>
           <div class="note-sheet" id="noteSheet">
             <div class="note-tools" id="noteTools">
+              <button type="button" data-cmd="type" class="type-btn" aria-label="Text style"><svg viewBox="0 0 24 24"><path d="M5 18L10 6l5 12M6.8 14h6.4"/><path d="M17 10.5l2 2 2-2"/></svg></button>
               <button type="button" data-cmd="bold" aria-label="Bold"><svg viewBox="0 0 24 24"><path d="M7.5 5h5.2a3.4 3.4 0 0 1 0 6.8H7.5zM7.5 11.8h6.2a3.6 3.6 0 0 1 0 7.2H7.5z"/></svg></button>
               <button type="button" data-cmd="italic" aria-label="Italic"><svg viewBox="0 0 24 24"><path d="M10.5 5h7M6.5 19h7M14 5l-4 14"/></svg></button>
+              <div class="size-box">
+                <button type="button" data-cmd="smaller" aria-label="Smaller text"><svg viewBox="0 0 24 24"><path d="M7 12h10"/></svg></button>
+                <input id="noteSize" type="text" inputmode="numeric" maxlength="2" aria-label="Text size">
+                <button type="button" data-cmd="bigger" aria-label="Bigger text"><svg viewBox="0 0 24 24"><path d="M7 12h10M12 7v10"/></svg></button>
+              </div>
+              <span class="sep"></span>
               <button type="button" data-cmd="emoji" aria-label="Emoji"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M8.6 14.2c.9 1.3 2 1.9 3.4 1.9s2.5-.6 3.4-1.9"/><circle class="dot" cx="9.3" cy="10" r="1.1"/><circle class="dot" cx="14.7" cy="10" r="1.1"/></svg></button>
+              <button type="button" data-cmd="highlight" aria-label="Highlight"><svg viewBox="0 0 24 24"><path d="M14.5 4.5l5 5-8 8H6.5v-5z"/><path d="M4 20.5h16"/></svg></button>
+              <button type="button" data-cmd="code" aria-label="Code"><svg viewBox="0 0 24 24"><path d="M8.5 7.5L4 12l4.5 4.5M15.5 7.5L20 12l-4.5 4.5M13.5 5.5l-3 13"/></svg></button>
+              <span class="sep"></span>
               <button type="button" data-cmd="insertUnorderedList" aria-label="Bullet points"><svg viewBox="0 0 24 24"><path d="M10 7h10M10 12h10M10 17h10"/><circle class="dot" cx="5" cy="7" r="1.3"/><circle class="dot" cx="5" cy="12" r="1.3"/><circle class="dot" cx="5" cy="17" r="1.3"/></svg></button>
+              <button type="button" data-cmd="link" aria-label="Link"><svg viewBox="0 0 24 24"><path d="M10 14a4.2 4.2 0 0 0 6 0l3-3a4.2 4.2 0 0 0-6-6l-1 1"/><path d="M14 10a4.2 4.2 0 0 0-6 0l-3 3a4.2 4.2 0 0 0 6 6l1-1"/></svg></button>
             </div>
+            <div class="tool-pop type-pop" id="typePop">
+              <button type="button" data-block="H1" class="t1">Title</button>
+              <button type="button" data-block="H2" class="t2">Subtitle</button>
+              <button type="button" data-block="DIV" class="t0">Normal</button>
+            </div>
+            <div class="tool-pop link-pop" id="linkPop"><input id="linkInput" type="text" spellcheck="false" aria-label="Link address"></div>
             <div class="emoji-pop" id="emojiPop" aria-label="Emoji"><div class="emoji-grid" id="emojiGrid"></div></div>
             <div class="note-editor" id="noteEditor" contenteditable="true" spellcheck="true" aria-label="Note"></div>
           </div>
@@ -115,11 +132,11 @@
           <section class="settings-group">
             <h3>Palette</h3>
             <div class="setting expander" data-theme-edit="light">
-              <button class="expander-head" type="button" aria-expanded="false"><span>Light mode</span><svg class="chev" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg></button>
+              <button class="expander-head" type="button" aria-expanded="false"><span>Light mode</span><span class="reset" role="button" aria-label="Reset to defaults" title="Reset to defaults"><svg viewBox="0 0 24 24"><path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3"/><path d="M4.5 4.5v4h4"/></svg></span><svg class="chev" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg></button>
               <div class="expander-body"><div class="palette"></div></div>
             </div>
             <div class="setting expander" data-theme-edit="dark">
-              <button class="expander-head" type="button" aria-expanded="false"><span>Dark mode</span><svg class="chev" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg></button>
+              <button class="expander-head" type="button" aria-expanded="false"><span>Dark mode</span><span class="reset" role="button" aria-label="Reset to defaults" title="Reset to defaults"><svg viewBox="0 0 24 24"><path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3"/><path d="M4.5 4.5v4h4"/></svg></span><svg class="chev" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg></button>
               <div class="expander-body"><div class="palette"></div></div>
             </div>
           </section>

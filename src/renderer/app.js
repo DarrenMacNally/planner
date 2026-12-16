@@ -1443,7 +1443,9 @@
     const note = noteById(state.activeNoteId);
     noteSheet.classList.toggle('empty', !note);
     noteTabs.querySelectorAll('.note-tab').forEach(t => t.classList.toggle('active', t.dataset.id === state.activeNoteId));
+    closePops();
     noteEditor.innerHTML = note ? note.html : '';
+    applyBaseSize();
     if (animate && note) noteEditor.animate([{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }],
       { duration: ms(260), easing: EASE_OUT });
     updateTools();
@@ -1541,25 +1543,285 @@
     showNote(false);
   }
 
+  // ---- Toolbar: [Type] B I [size] | emoji highlight code | bullets link
+  const typePop = $('typePop'), linkPop = $('linkPop'), linkInput = $('linkInput'), sizeInput = $('noteSize');
+  const SIZE_MIN = 8, SIZE_MAX = 48, SIZE_BASE = 15;
+  let savedRange = null;
+  const inEditor = n => !!n && noteEditor.contains(n);
+  const selRange = () => { const s = getSelection(); return s.rangeCount && inEditor(s.anchorNode) ? s.getRangeAt(0) : null; };
+  const upTo = (node, sel) => { const el = node && (node.nodeType === 1 ? node : node.parentElement); const hit = el && el.closest(sel); return hit && noteEditor.contains(hit) && hit !== noteEditor ? hit : null; };
+  const caretEl = () => { const r = selRange(); return r ? upTo(r.startContainer, '*') : null; };
+  function restoreRange() {
+    noteEditor.focus();
+    if (!savedRange) return;
+    const s = getSelection(); s.removeAllRanges(); s.addRange(savedRange);
+  }
+  function noteChanged() { noteEditor.dispatchEvent(new Event('input')); updateTools(); }
+  function applyBaseSize() {
+    const note = noteById(state.activeNoteId);
+    noteEditor.style.setProperty('--note-size', (note && note.fontSize || SIZE_BASE) + 'px');
+  }
+  const sizeHere = () => Math.round(parseFloat(getComputedStyle(caretEl() || noteEditor).fontSize));
+
   // Formatting buttons light up for whatever is under the cursor.
   function updateTools() {
-    noteTools.querySelectorAll('button').forEach(b => {
+    const r = selRange(), at = r && r.startContainer;
+    noteTools.querySelectorAll('button[data-cmd]').forEach(b => {
+      const c = b.dataset.cmd;
       let on = false;
-      try { on = noteEditor.contains(getSelection().anchorNode) && document.queryCommandState(b.dataset.cmd); } catch (e) {}
+      if (at) {
+        if (c === 'type') on = !!upTo(at, 'h1,h2');
+        else if (c === 'highlight') on = !!upTo(at, 'mark');
+        else if (c === 'code') on = !!upTo(at, 'pre');
+        else if (c === 'link') on = !!upTo(at, 'a');
+        else if (['bold', 'italic', 'insertUnorderedList'].includes(c)) try { on = document.queryCommandState(c); } catch (e) {}
+      }
       b.classList.toggle('on', on);
     });
+    if (document.activeElement !== sizeInput) sizeInput.value = state.activeNoteId ? sizeHere() : '';
   }
-  noteTools.addEventListener('pointerdown', e => e.preventDefault()); // keep the cursor in the note
+
+  // Small popovers (text style, link) sit under their button.
+  const pops = [typePop, linkPop];
+  function openPop(pop, btn) {
+    closePops(); emoji.close();
+    pop.style.left = Math.max(10, btn.offsetLeft - 6) + 'px';
+    pop.style.top = btn.offsetTop + btn.offsetHeight + 8 + 'px';
+    pop.classList.add('open');
+  }
+  function closePops() { pops.forEach(p => p.classList.remove('open')); }
+  addEventListener('pointerdown', e => {
+    if (pops.some(p => p.classList.contains('open')) && !e.target.closest('.tool-pop, [data-cmd="type"], [data-cmd="link"]')) closePops();
+  }, true);
+  addEventListener('keydown', e => { if (e.key === 'Escape' && pops.some(p => p.classList.contains('open'))) { closePops(); restoreRange(); } });
+  typePop.addEventListener('pointerdown', e => e.preventDefault());
+  typePop.addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    restoreRange();
+    document.execCommand('formatBlock', false, b.dataset.block);
+    closePops();
+    noteChanged();
+  });
+
+  // Text size: with text selected it sizes that text; otherwise the whole page.
+  function setSize(px) {
+    px = clamp(Math.round(px), SIZE_MIN, SIZE_MAX);
+    const note = noteById(state.activeNoteId);
+    if (!note) return;
+    restoreRange();
+    const r = selRange();
+    if (r && !r.collapsed) {
+      document.execCommand('styleWithCSS', false, false);
+      document.execCommand('fontSize', false, '7');
+      const base = parseFloat(noteEditor.style.getPropertyValue('--note-size')) || SIZE_BASE, made = [];
+      noteEditor.querySelectorAll('font[size="7"]').forEach(f => {
+        const span = document.createElement('span');
+        span.style.fontSize = `calc(var(--note-size) * ${+(px / base).toFixed(4)})`;
+        while (f.firstChild) span.appendChild(f.firstChild);
+        f.replaceWith(span);
+        span.querySelectorAll('span[style*="font-size"]').forEach(s => s.style.removeProperty('font-size'));
+        made.push(span);
+      });
+      if (made.length) { const l = made[made.length - 1], nr = document.createRange(); nr.setStart(made[0], 0); nr.setEnd(l, l.childNodes.length); getSelection().removeAllRanges(); getSelection().addRange(nr); }
+    } else {
+      note.fontSize = px === SIZE_BASE ? undefined : px;
+      if (!note.fontSize) delete note.fontSize;
+      applyBaseSize();
+    }
+    savedRange = selRange() || savedRange;
+    noteChanged();
+    sizeInput.value = px;
+  }
+  sizeInput.addEventListener('focus', () => { savedRange = savedRange; sizeInput.select(); });
+  sizeInput.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { e.preventDefault(); const v = parseInt(sizeInput.value, 10); if (v) setSize(v); else updateTools(); }
+    else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); setSize((parseInt(sizeInput.value, 10) || SIZE_BASE) + (e.key === 'ArrowUp' ? 1 : -1)); sizeInput.focus(); }
+    else if (e.key === 'Escape') restoreRange();
+  });
+  sizeInput.addEventListener('blur', () => setTimeout(updateTools));
+
+  // Highlight: wraps the selection in a soft marker (Palette > Highlight). Again to remove it.
+  const HILITE_TAG = 'rgb(1, 2, 3)';
+  function toggleHighlight() {
+    const r = selRange();
+    if (!r) return;
+    const marks = [...noteEditor.querySelectorAll('mark')].filter(m => r.intersectsNode(m));
+    const inside = upTo(r.startContainer, 'mark');
+    if (inside && !marks.includes(inside)) marks.push(inside);
+    if (marks.length) {
+      marks.forEach(m => { const p = m.parentNode; while (m.firstChild) p.insertBefore(m.firstChild, m); m.remove(); p.normalize(); });
+    } else {
+      if (r.collapsed) return;
+      document.execCommand('styleWithCSS', false, true);
+      document.execCommand('hiliteColor', false, HILITE_TAG);
+      document.execCommand('styleWithCSS', false, false);
+      const sel = getSelection(), first = [], made = [];
+      noteEditor.querySelectorAll('[style*="background-color"]').forEach(s => {
+        if (s.style.backgroundColor !== HILITE_TAG) return;
+        s.style.removeProperty('background-color');
+        const m = document.createElement('mark');
+        if (!s.getAttribute('style')) { while (s.firstChild) m.appendChild(s.firstChild); s.replaceWith(m); }
+        else { while (s.firstChild) m.appendChild(s.firstChild); s.appendChild(m); }
+        made.push(m);
+      });
+      if (made.length) { const nr = document.createRange(); nr.setStartBefore(made[0]); nr.setEndAfter(made[made.length - 1]); sel.removeAllRanges(); sel.addRange(nr); }
+    }
+    noteChanged();
+  }
+
+  // Code: turns the line(s) into a code block. Lightly coloured as you type
+  // (HTML when it starts with "<", otherwise C# / JavaScript).
+  function toggleCode() {
+    const pre = selRange() && upTo(selRange().startContainer, 'pre');
+    if (pre) {
+      const lines = pre.textContent.replace(/\n$/, '').split('\n');
+      const frag = document.createDocumentFragment();
+      for (const l of lines) { const d = document.createElement('div'); if (l) d.textContent = l; else d.appendChild(document.createElement('br')); frag.appendChild(d); }
+      const firstLine = frag.firstChild;
+      pre.replaceWith(frag);
+      const nr = document.createRange(); nr.selectNodeContents(firstLine); nr.collapse(false);
+      getSelection().removeAllRanges(); getSelection().addRange(nr);
+    } else {
+      document.execCommand('formatBlock', false, 'PRE');
+      const p = selRange() && upTo(selRange().startContainer, 'pre');
+      if (p) {
+        // Neighbouring code lines become one block.
+        while (p.nextElementSibling && p.nextElementSibling.tagName === 'PRE') {
+          const n = p.nextElementSibling; p.append('\n' + n.textContent); n.remove();
+        }
+        colourCode(p);
+      }
+    }
+    noteChanged();
+  }
+  const KEYWORDS = new Set(('abstract as async await base bool break byte case catch char class const continue decimal default delegate delete do double ' +
+    'else enum event explicit export extends false finally fixed float for foreach from function get if implicit import in int interface internal is let ' +
+    'lock long namespace new null object of operator out override params private protected public readonly ref return sbyte sealed set short sizeof ' +
+    'static string struct super switch this throw true try typeof uint ulong unchecked unsafe ushort using var virtual void volatile while yield undefined').split(' '));
+  const esc = s => s.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  const tok = (cls, s) => `<span class="${cls}">${esc(s)}</span>`;
+  function codeHtml(text) {
+    if (/^\s*</.test(text)) {
+      return text.replace(/(<!--[\s\S]*?(?:-->|$))|(<\/?[\w-]+)((?:[^>"']|"[^"]*"?|'[^']*'?)*)(>?)|([^<]+|<)/g, (m, com, open, attrs, close, rest) => {
+        if (com) return tok('c', com);
+        if (rest !== undefined) return esc(rest);
+        const a = attrs.replace(/("[^"]*"?|'[^']*'?)|([\w:-]+)|([^"'\w:-]+)/g, (x, str, name, other) =>
+          str ? tok('s', str) : name ? tok('a', name) : esc(other));
+        return tok('t', open) + a + (close ? tok('t', close) : '');
+      });
+    }
+    return text.replace(/(\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$))|("(?:[^"\\\n]|\\.)*"?|'(?:[^'\\\n]|\\.)*'?|`(?:[^`\\]|\\.)*`?)|(\b\d[\d_]*(?:\.\d+)?[fFdDmMlLuU]?\b|\b0x[\da-fA-F]+\b)|([A-Za-z_$][\w$]*)|([\s\S])/g,
+      (m, com, str, num, word, other) => com ? tok('c', com) : str ? tok('s', str) : num ? tok('n', num) : word ? (KEYWORDS.has(word) ? tok('k', word) : esc(word)) : esc(other));
+  }
+  // Rebuild a code block's colours, keeping the cursor where it was.
+  function colourCode(pre) {
+    const text = pre.textContent;
+    const r = selRange();
+    let caret = -1;
+    if (r && pre.contains(r.startContainer)) { const pr = document.createRange(); pr.selectNodeContents(pre); pr.setEnd(r.startContainer, r.startOffset); caret = pr.toString().length; }
+    pre.innerHTML = codeHtml(text) + (text.endsWith('\n') || !text ? '<br>' : '');
+    if (caret < 0) return;
+    const walk = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
+    let n, left = caret, nr = document.createRange();
+    nr.setStart(pre, 0);
+    while ((n = walk.nextNode())) { if (left <= n.length) { nr.setStart(n, left); break; } left -= n.length; }
+    nr.collapse(true);
+    getSelection().removeAllRanges(); getSelection().addRange(nr);
+  }
+  function insertInCode(s) {
+    const r = selRange(), pre = r && upTo(r.startContainer, 'pre');
+    if (!pre) return;
+    r.deleteContents();
+    const t = document.createTextNode(s);
+    r.insertNode(t);
+    const nr = document.createRange(); nr.setStartAfter(t); nr.collapse(true);
+    getSelection().removeAllRanges(); getSelection().addRange(nr);
+    pre.normalize();
+    colourCode(pre);
+    noteChanged();
+  }
+  noteEditor.addEventListener('keydown', e => {
+    const r = selRange(), pre = r && upTo(r.startContainer, 'pre');
+    if (!pre) return;
+    if (e.key === 'Tab') { e.preventDefault(); insertInCode('    '); }
+    else if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+      const pr = document.createRange(); pr.selectNodeContents(pre); pr.setEnd(r.startContainer, r.startOffset);
+      const before = pr.toString(), text = pre.textContent;
+      // Enter on an empty last line leaves the code block.
+      if (r.collapsed && before.endsWith('\n') && !text.slice(before.length).trim()) {
+        pre.textContent = text.replace(/\n+$/, '');
+        colourCode(pre);
+        const d = document.createElement('div'); d.appendChild(document.createElement('br'));
+        pre.after(d);
+        const nr = document.createRange(); nr.setStart(d, 0); nr.collapse(true);
+        getSelection().removeAllRanges(); getSelection().addRange(nr);
+        noteChanged();
+        return;
+      }
+      const indent = before.slice(before.lastIndexOf('\n') + 1).match(/^[ \t]*/)[0];
+      insertInCode('\n' + indent);
+    }
+  });
+
+  // Link: paste or type an address; Ctrl+click opens it.
+  function openLinkPop(btn) {
+    const a = selRange() && upTo(selRange().startContainer, 'a');
+    linkInput.value = a ? a.getAttribute('href') : '';
+    openPop(linkPop, btn);
+    setTimeout(() => { linkInput.focus(); linkInput.select(); }, 30);
+  }
+  linkInput.addEventListener('keydown', e => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    let url = linkInput.value.trim();
+    closePops();
+    restoreRange();
+    const r = selRange();
+    const a = r && upTo(r.startContainer, 'a');
+    if (!url) { if (a) { const nr = document.createRange(); nr.selectNode(a); getSelection().removeAllRanges(); getSelection().addRange(nr); document.execCommand('unlink'); } noteChanged(); return; }
+    if (!/^[a-z][\w+.-]*:/i.test(url)) url = (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(url) ? 'mailto:' : 'https://') + url;
+    if (a) a.setAttribute('href', url);
+    else if (r && !r.collapsed) document.execCommand('createLink', false, url);
+    else { const ea = document.createElement('a'); ea.href = url; ea.textContent = linkInput.value.trim(); document.execCommand('insertHTML', false, ea.outerHTML + '&nbsp;'); }
+    noteChanged();
+  });
+  noteEditor.addEventListener('click', e => {
+    const a = (e.ctrlKey || e.metaKey) && e.target.closest('a');
+    if (a && noteEditor.contains(a)) { e.preventDefault(); window.open(a.href, '_blank', 'noopener'); }
+  });
+  const ctrlCursor = e => noteEditor.classList.toggle('ctrl', e.ctrlKey || e.metaKey);
+  addEventListener('keydown', ctrlCursor);
+  addEventListener('keyup', ctrlCursor);
+  addEventListener('blur', () => noteEditor.classList.remove('ctrl'));
+
+  noteTools.addEventListener('pointerdown', e => { if (e.target !== sizeInput) e.preventDefault(); }); // keep the cursor in the note
   noteTools.addEventListener('click', e => {
     const b = e.target.closest('button');
     if (!b || !state.activeNoteId) return;
-    if (b.dataset.cmd === 'emoji') { emoji.toggle(); return; }
-    if (!noteEditor.contains(getSelection().anchorNode)) noteEditor.focus();
-    document.execCommand(b.dataset.cmd);
-    noteEditor.dispatchEvent(new Event('input'));
+    const c = b.dataset.cmd;
+    if (c === 'emoji') { closePops(); $('emojiPop').style.left = Math.max(10, b.offsetLeft - 6) + 'px'; emoji.toggle(); return; }
+    if (!inEditor(getSelection().anchorNode)) restoreRange();
+    if (!inEditor(getSelection().anchorNode)) noteEditor.focus();
+    if (c === 'type') { typePop.classList.contains('open') ? closePops() : openPop(typePop, b); return; }
+    if (c === 'link') { linkPop.classList.contains('open') ? closePops() : openLinkPop(b); return; }
+    closePops();
+    if (c === 'smaller' || c === 'bigger') { setSize((parseInt(sizeInput.value, 10) || SIZE_BASE) + (c === 'bigger' ? 1 : -1)); return; }
+    if (c === 'highlight') { toggleHighlight(); return; }
+    if (c === 'code') { toggleCode(); return; }
+    document.execCommand(c);
+    noteChanged();
+  });
+  document.addEventListener('selectionchange', () => {
+    if (shell.dataset.page !== 'notes') return;
+    const r = selRange();
+    if (r) savedRange = r.cloneRange();
     updateTools();
   });
-  document.addEventListener('selectionchange', () => { if (shell.dataset.page === 'notes') updateTools(); });
+  noteEditor.addEventListener('input', e => {
+    if (!e.isComposing) { const r = selRange(), pre = r && upTo(r.startContainer, 'pre'); if (pre) colourCode(pre); }
+  });
   noteEditor.addEventListener('input', () => {
     emoji.expandShortcode();
     const note = noteById(state.activeNoteId);
@@ -1707,9 +1969,9 @@
   // ===================== Settings: palette =====================
   // Every colour the app uses, per theme, editable as hex. Only changed colours are saved;
   // clearing a box puts that colour back to the default.
-  // The five main colours. Every other shade (sidebar, tasks, hover, lines, muted text…)
+  // The main colours. Every other shade (sidebar, tasks, hover, lines, muted text…)
   // is tinted from these in the stylesheet.
-  const PALETTE = [['page', 'Background'], ['panel', 'Lists'], ['text', 'Text'], ['accent', 'Accent'], ['danger', 'Delete']];
+  const PALETTE = [['page', 'Background'], ['panel', 'Lists'], ['text', 'Text'], ['accent', 'Accent'], ['danger', 'Delete'], ['highlight', 'Highlight']];
   state.palette = { light: {}, dark: {}, ...(state.palette || {}) };
   for (const m of ['light', 'dark']) state.palette[m] = Object.fromEntries(Object.entries(state.palette[m] || {}).filter(([k]) => PALETTE.some(p => p[0] === k)));
   const toHex = c => {
@@ -1749,6 +2011,8 @@
     const mode = box.dataset.themeEdit;
     const inner = document.createElement('div');
     inner.className = 'palette-inner';
+    const shows = [];
+    const markChanged = () => box.classList.toggle('changed', Object.keys(state.palette[mode]).length > 0);
     for (const [key, label] of PALETTE) {
       const row = document.createElement('div');
       row.className = 'swatch-row';
@@ -1759,8 +2023,9 @@
       const show = () => { hex.value = current(); sw.value = current().slice(0, 7).toLowerCase(); };
       const set = v => {
         if (v && v !== DEFAULTS[mode][key]) state.palette[mode][key] = v; else delete state.palette[mode][key];
-        applyPalette(); show(); save();
+        applyPalette(); show(); save(); markChanged();
       };
+      shows.push(show);
       sw.addEventListener('input', () => set((sw.value + (current().length === 9 ? current().slice(7) : '')).toUpperCase()));
       hex.addEventListener('change', () => { const v = hex.value.trim() ? normHex(hex.value) : null; if (v === '') show(); else set(v); });
       hex.addEventListener('keydown', e => { if (e.key === 'Enter') hex.blur(); });
@@ -1769,6 +2034,17 @@
     }
     box.querySelector('.palette').appendChild(inner);
     const head = box.querySelector('.expander-head');
+    // The circle arrow puts this mode back to the built-in colours.
+    const reset = head.querySelector('.reset');
+    reset.addEventListener('click', e => {
+      e.stopPropagation();
+      state.palette[mode] = {};
+      applyPalette(); save();
+      shows.forEach(f => f());
+      reset.animate([{ transform: 'rotate(0)' }, { transform: 'rotate(-360deg)' }], { duration: ms(520), easing: EASE_OUT });
+      setTimeout(markChanged, ms(380));
+    });
+    markChanged();
     head.addEventListener('click', () => {
       const open = box.classList.toggle('open');
       head.setAttribute('aria-expanded', open);
