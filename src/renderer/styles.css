@@ -228,7 +228,7 @@ h1 { font-size: 28px; font-weight: 650; letter-spacing: -.025em; margin: 0; }
 .task.is-done.unchecking .check { background: transparent; border-color: var(--ring); }
 .task.is-done.unchecking .check svg { stroke-dashoffset: 20; opacity: 0; }
 
-.body { flex: 1; min-width: 0; }
+.body { flex: 1; min-width: 0; font-size: 14px; line-height: 1.45; }
 .title {
   font-size: 14px; line-height: 1.45; overflow-wrap: anywhere;
   background-image: linear-gradient(currentColor, currentColor);
@@ -239,7 +239,7 @@ h1 { font-size: 28px; font-weight: 650; letter-spacing: -.025em; margin: 0; }
 .task.checking .title, .task.is-done .title { background-size: 100% 1.5px; color: var(--muted); }
 .task.is-done.unchecking .title { background-size: 0% 1.5px; color: var(--text); }
 .meta { display: block; font-size: 11.5px; color: var(--muted); margin-top: 2px; }
-.task.editing .title { user-select: text; cursor: text; outline: none; background-size: 0 0; text-decoration: underline 1.5px var(--accent); text-underline-offset: 4px; }
+.task.editing .title { user-select: text; cursor: text; outline: none; background-size: 0 0; caret-color: var(--accent); }
 /* While editing, the whole row is the text box: press and drag anywhere on it to select. */
 .task.editing { cursor: text; }
 .task.editing .body { flex: 1; min-width: 0; align-self: stretch; display: flex; }
@@ -564,3 +564,13 @@ h1 > .wipe-out { -webkit-mask-image: linear-gradient(90deg, transparent 33%, #00
   content: attr(data-lines); position: absolute; left: 0; top: 12px; width: 32px; text-align: right; white-space: pre;
   color: var(--muted); opacity: .55; pointer-events: none; user-select: none;
 }
+/* Picture ✕: shows while the task's text is being edited */
+.task .pic-x {
+  position: absolute; right: 17px; bottom: 130px; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 50%;
+  display: grid; place-items: center; cursor: pointer; color: #fff; background: rgba(0, 0, 0, .5);
+  backdrop-filter: blur(6px); opacity: 0; transform: scale(.6); pointer-events: none;
+  transition: opacity .2s, transform .3s var(--ease-spring), background .2s;
+}
+.task .pic-x svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; }
+.task .pic-x:hover { background: rgba(0, 0, 0, .7); }
+.task.editing .pic-x { opacity: 1; transform: none; pointer-events: auto; }

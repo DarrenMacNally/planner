@@ -147,7 +147,7 @@
       '';
     li.querySelector('.title').textContent = task.title;
     if (task.done) li.querySelector('.meta').textContent = fmtDone(task.completedAt);
-    if (task.image) { li.classList.add('has-pic'); li.appendChild(pics.el(task.image)); }
+    if (task.image) { li.classList.add('has-pic'); li.append(pics.el(task.image), pics.closeBtn()); }
     return li;
   }
 
@@ -363,7 +363,20 @@
   function startTaskEdit(li, at) {
     if (li.classList.contains('leaving') || li.classList.contains('editing')) return;
     li.classList.add('editing');
-    editText(li.querySelector('.title'), {
+    const title = li.querySelector('.title');
+    // Delete with the cursor at the end of the words removes the picture, as if it were next on the line.
+    const onDel = e => {
+      if (e.key !== 'Delete' || !li.classList.contains('has-pic')) return;
+      const sel = getSelection();
+      if (!sel.isCollapsed || !sel.rangeCount) return;
+      const r = document.createRange(); r.selectNodeContents(title); r.setStart(sel.anchorNode, sel.anchorOffset);
+      if (r.toString().length) return;
+      e.preventDefault();
+      pics.remove(li);
+    };
+    title.addEventListener('keydown', onDel);
+    title.addEventListener('blur', () => title.removeEventListener('keydown', onDel), { once: true });
+    editText(title, {
       at,
       onCommit(text) { const loc = taskLoc(li.dataset.id); if (loc) { loc.task.title = text; save(); } },
       onDone() { li.classList.remove('editing'); },
@@ -623,7 +636,8 @@
     if (name) { if (!name.classList.contains('editing')) renameList(name.closest('.panel').dataset.list); return; }
     const li = e.target.closest('.task');
     if (!li) return;
-    if (e.target.closest('.check')) toggleTask(li);
+    if (e.target.closest('.pic-x')) pics.remove(li);
+    else if (e.target.closest('.check')) toggleTask(li);
     else if (quickClick && e.target.closest('.pic')) pics.open(e.target.closest('.pic'));
     else if (quickClick && !li.classList.contains('editing')) startTaskEdit(li, { x: e.clientX, y: e.clientY }); // a plain click edits the title
   });
@@ -710,6 +724,8 @@
     if (el.style.filter !== 'url("#warp")' && el.style.filter !== 'url(#warp)') el.style.filter = 'url(#warp)';
   }
 
+  // The picture's ✕ doesn't end text editing.
+  board.addEventListener('pointerdown', e => { if (e.target.closest('.pic-x')) e.preventDefault(); }, true);
   board.addEventListener('pointerdown', e => {
     if (e.button !== 0 || swallowing || pdrag) return;
     const li = e.target.closest('.task');
@@ -1067,6 +1083,7 @@
 
   function undoMove(entry) {
     if (entry.kind === 'delete') { restoreTask(entry); return; }
+    if (entry.kind === 'image') { pics.restore(entry); return; }
     if (entry.kind === 'deleteList') { restoreList(entry); return; }
     if (entry.kind === 'deleteNote') { notes.restore(entry); return; }
     if (entry.kind === 'deleteDone') { restoreDone(entry); return; }
@@ -1565,8 +1582,9 @@
       try { await pic.decode(); } catch (e) {}
       const from = li.offsetHeight;
       li.querySelector('.pic')?.remove();
+      li.querySelector('.pic-x')?.remove();
       li.classList.add('has-pic');
-      li.appendChild(pic);
+      li.append(pic, closeBtn());
       const to = li.offsetHeight;
       li.style.overflow = 'hidden';
       li.animate([{ height: from + 'px' }, { height: to + 'px' }], { duration: ms(420), easing: EASE_OUT })
@@ -1633,7 +1651,41 @@
     addEventListener('keydown', e => { if (view && e.key === 'Escape') { e.stopPropagation(); close(); } }, true);
     addEventListener('resize', () => { if (view && view.anim) { const r = bigRect(view.meta); Object.assign(view.box.style, frame(r, '16px')); view.anim.cancel(); view.box.style.boxShadow = '0 24px 70px rgba(0,0,0,.22)'; } });
 
-    return { el, open, prune, isOpen: () => !!view };
+    const closeBtn = () => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'pic-x'; b.setAttribute('aria-label', 'Remove picture'); b.tabIndex = -1;
+      b.innerHTML = '<svg viewBox="0 0 24 24"><path d="M8 8l8 8M16 8l-8 8"/></svg>';
+      return b;
+    };
+    // Take the picture off a task (Ctrl+Z puts it back): the row shrinks smoothly.
+    function remove(li) {
+      const loc = taskLoc(li.dataset.id), pic = li.querySelector('.pic');
+      if (!loc || !loc.task.image || !pic) return;
+      pushUndo({ kind: 'image', task: loc.task.id, image: loc.task.image });
+      delete loc.task.image;
+      save();
+      const from = li.offsetHeight;
+      const ghost = pic.cloneNode(true), r = pic.getBoundingClientRect(), lr = li.getBoundingClientRect();
+      li.querySelector('.pic-x')?.remove();
+      pic.remove();
+      li.classList.remove('has-pic');
+      const to = li.offsetHeight;
+      Object.assign(ghost.style, { position: 'absolute', left: r.left - lr.left + 'px', top: r.top - lr.top + 'px', width: r.width + 'px', height: r.height + 'px', margin: 0, pointerEvents: 'none' });
+      li.appendChild(ghost);
+      li.style.overflow = 'hidden';
+      ghost.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'scale(.94)' }], { duration: ms(260), easing: EASE_OUT, fill: 'forwards' });
+      li.animate([{ height: from + 'px' }, { height: to + 'px' }], { duration: ms(380), easing: EASE_IN_OUT })
+        .finished.then(() => { ghost.remove(); li.style.overflow = ''; }, () => { ghost.remove(); li.style.overflow = ''; });
+    }
+    function restore(entry) {
+      const loc = taskLoc(entry.task);
+      if (!loc) return;
+      loc.task.image = entry.image;
+      save();
+      const li = document.querySelector(`.task[data-id="${CSS.escape(entry.task)}"]:not(.panel-ghost)`);
+      if (li) attach(li, entry.image);
+    }
+    return { el, closeBtn, open, prune, remove, restore, isOpen: () => !!view };
   })();
 
   // ===================== Notes =====================
