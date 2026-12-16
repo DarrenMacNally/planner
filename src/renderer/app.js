@@ -1862,7 +1862,7 @@
       let on = false;
       if (at) {
         if (c === 'type') on = !!upTo(at, 'h1,h2');
-        else if (c === 'highlight') on = !!upTo(at, 'mark');
+        else if (c === 'highlight') on = highlightOn();
         else if (c === 'code') on = !!upTo(at, 'pre');
         else if (c === 'link') on = !!upTo(at, 'a');
         else if (['bold', 'italic', 'insertUnorderedList'].includes(c) && !upTo(at, 'pre')) try { on = document.queryCommandState(c); } catch (e) {}
@@ -1933,32 +1933,99 @@
 
   // Highlight: wraps the selection in a soft marker (Palette > Highlight). Again to remove it.
   const HILITE_TAG = 'rgb(1, 2, 3)';
+  // With nothing selected, the button decides whether the next words typed are highlighted
+  // (like Bold). `pending` holds that choice until the cursor moves.
+  let pending = null, pendingAt = null;
+  const caretKey = () => { const r = selRange(); return r ? [r.startContainer, r.startOffset] : null; };
+  const sameCaret = (a, b) => a && b && a[0] === b[0] && a[1] === b[1];
+  // Is every character of the selection already highlighted?
+  function fullyMarked(r) {
+    const walk = document.createTreeWalker(noteEditor, NodeFilter.SHOW_TEXT);
+    let n, any = false;
+    while ((n = walk.nextNode())) {
+      if (!r.intersectsNode(n)) continue;
+      const from = n === r.startContainer ? r.startOffset : 0, to = n === r.endContainer ? r.endOffset : n.length;
+      if (to <= from || !n.data.slice(from, to).trim()) continue;
+      any = true;
+      if (!upTo(n, 'mark')) return false;
+    }
+    return any;
+  }
+  // Take the highlight off just the part of a marker inside the range.
+  function unmarkPart(m, r) {
+    const inner = document.createRange(); inner.selectNodeContents(m);
+    if (r.compareBoundaryPoints(Range.START_TO_START, inner) > 0) inner.setStart(r.startContainer, r.startOffset);
+    if (r.compareBoundaryPoints(Range.END_TO_END, inner) < 0) inner.setEnd(r.endContainer, r.endOffset);
+    const after = document.createRange(); after.selectNodeContents(m); after.setStart(inner.endContainer, inner.endOffset);
+    const tail = after.extractContents();
+    const mid = inner.extractContents();
+    const midNodes = [...mid.childNodes];
+    m.after(mid);
+    if (tail.textContent) { const m2 = document.createElement('mark'); m2.appendChild(tail); (midNodes[midNodes.length - 1] || m).after(m2); }
+    if (!m.textContent) m.remove();
+    return midNodes;
+  }
+  function tidyMarks() {
+    noteEditor.querySelectorAll('mark mark').forEach(m => m.replaceWith(...m.childNodes));
+    noteEditor.querySelectorAll('mark').forEach(m => {
+      if (!m.textContent) { m.remove(); return; }
+      let nx = m.nextSibling;
+      while (nx && nx.nodeName === 'MARK') { while (nx.firstChild) m.appendChild(nx.firstChild); const d = nx; nx = nx.nextSibling; d.remove(); }
+    });
+    noteEditor.normalize();
+  }
   function toggleHighlight() {
     const r = selRange();
     if (!r) return;
-    const marks = [...noteEditor.querySelectorAll('mark')].filter(m => r.intersectsNode(m));
-    const inside = upTo(r.startContainer, 'mark');
-    if (inside && !marks.includes(inside)) marks.push(inside);
-    if (marks.length) {
-      marks.forEach(m => { const p = m.parentNode; while (m.firstChild) p.insertBefore(m.firstChild, m); m.remove(); p.normalize(); });
+    if (r.collapsed) {
+      pending = !highlightOn();
+      pendingAt = caretKey();
+      updateTools();
+      return;
+    }
+    const sv = saveSel();
+    if (fullyMarked(r)) {
+      [...noteEditor.querySelectorAll('mark')].filter(m => r.intersectsNode(m)).forEach(m => unmarkPart(m, r));
     } else {
-      if (r.collapsed) return;
       document.execCommand('styleWithCSS', false, true);
       document.execCommand('hiliteColor', false, HILITE_TAG);
       document.execCommand('styleWithCSS', false, false);
-      const sel = getSelection(), first = [], made = [];
-      noteEditor.querySelectorAll('[style*="background-color"]').forEach(s => {
-        if (s.style.backgroundColor !== HILITE_TAG) return;
-        s.style.removeProperty('background-color');
+      noteEditor.querySelectorAll('[style*="background-color"]').forEach(x => {
+        if (x.style.backgroundColor !== HILITE_TAG) return;
+        x.style.removeProperty('background-color');
         const m = document.createElement('mark');
-        if (!s.getAttribute('style')) { while (s.firstChild) m.appendChild(s.firstChild); s.replaceWith(m); }
-        else { while (s.firstChild) m.appendChild(s.firstChild); s.appendChild(m); }
-        made.push(m);
+        while (x.firstChild) m.appendChild(x.firstChild);
+        if (!x.getAttribute('style')) x.replaceWith(m); else x.appendChild(m);
       });
-      if (made.length) { const nr = document.createRange(); nr.setStartBefore(made[0]); nr.setEndAfter(made[made.length - 1]); sel.removeAllRanges(); sel.addRange(nr); }
     }
+    tidyMarks();
+    restoreSel(sv);
     noteChanged();
   }
+  function highlightOn() {
+    const r = selRange();
+    if (!r) return false;
+    if (pending !== null && r.collapsed && sameCaret(pendingAt, caretKey())) return pending;
+    return r.collapsed ? !!upTo(r.startContainer, 'mark') : fullyMarked(r);
+  }
+  // Typing after the button was pressed with nothing selected.
+  noteEditor.addEventListener('beforeinput', e => {
+    if (pending === null || e.inputType !== 'insertText' || !e.data || e.isComposing) return;
+    const r = selRange();
+    if (!r || !r.collapsed || !sameCaret(pendingAt, caretKey()) || upTo(r.startContainer, 'pre')) { pending = null; return; }
+    const inMark = upTo(r.startContainer, 'mark');
+    const want = pending;
+    pending = null;
+    if (want === !!inMark) return;
+    e.preventDefault();
+    const t = document.createTextNode(e.data);
+    if (want) { const m = document.createElement('mark'); m.appendChild(t); r.insertNode(m); }
+    else { r.insertNode(t); const tr = document.createRange(); tr.selectNode(t); unmarkPart(inMark, tr); }
+    const nr = document.createRange(); nr.setStart(t, t.length); nr.collapse(true);
+    getSelection().removeAllRanges(); getSelection().addRange(nr);
+    noteChanged();
+  });
+
 
   // Code: turns the line(s) into a code block. Lightly coloured as you type
   // (HTML when it starts with "<", otherwise C# / JavaScript).
