@@ -1964,7 +1964,7 @@
   //  - Moving the cursor yourself: the pen is up only when there's highlight on both sides.
   const caretKey = () => { const r = selRange(); return r ? [r.startContainer, r.startOffset] : null; };
   const sameCaret = (a, b) => !!(a && b && a[0] === b[0] && a[1] === b[1]);
-  let hlMode = false, hlArmed = false, ownAt = null;
+  let hlMode = false, hlArmed = false, ownAt = null, applyingHL = false;
   const markOwn = () => { ownAt = caretKey(); };
   // Is every character of the selection already highlighted?
   function fullyMarked(r) {
@@ -2015,9 +2015,11 @@
     if (fullyMarked(r)) {
       [...noteEditor.querySelectorAll('mark')].filter(m => r.intersectsNode(m)).forEach(m => unmarkPart(m, r));
     } else {
+      applyingHL = true;
       document.execCommand('styleWithCSS', false, true);
       document.execCommand('hiliteColor', false, HILITE_TAG);
       document.execCommand('styleWithCSS', false, false);
+      applyingHL = false;
       noteEditor.querySelectorAll('[style*="background-color"]').forEach(x => {
         if (x.style.backgroundColor !== HILITE_TAG) return;
         x.style.removeProperty('background-color');
@@ -2079,7 +2081,28 @@
     restoreSel(sv);
     noteChanged();
   });
-  noteEditor.addEventListener('input', markOwn);
+  noteEditor.addEventListener('input', e => {
+    if (applyingHL) return;
+    // Deleting a highlight leaves the browser wanting to colour the next words (its own
+    // copy of the old style). Re-placing the cursor makes it forget, and any copy that
+    // slipped through is turned back into a proper highlight or plain text.
+    const stray = [...noteEditor.querySelectorAll('span[style*="background-color"], font[style*="background-color"]')];
+    if (stray.length) {
+      const sv = saveSel();
+      stray.forEach(x => {
+        x.style.removeProperty('background-color');
+        const keep = x.getAttribute('style');
+        if (hlMode) { const m = document.createElement('mark'); while (x.firstChild) m.appendChild(x.firstChild); if (keep) x.appendChild(m); else x.replaceWith(m); }
+        else if (!keep) x.replaceWith(...x.childNodes);
+      });
+      tidyMarks();
+      restoreSel(sv);
+    } else if (e.inputType && e.inputType.startsWith('delete')) {
+      const r = selRange();
+      if (r) { const c = r.cloneRange(); getSelection().removeAllRanges(); getSelection().addRange(c); }
+    }
+    markOwn();
+  });
 
   // Code: turns the line(s) into a code block. Lightly coloured as you type
   // (HTML when it starts with "<", otherwise C# / JavaScript).
