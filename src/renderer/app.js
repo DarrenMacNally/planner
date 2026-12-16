@@ -23,8 +23,10 @@
   const BIN_HIT_PX         = 46;   // drop within this distance of the bin's centre to delete
   const BIN_REACH_PX       = 200;  // the lid starts lifting this far outside that
   const BIN_GROW           = .3;   // how much the bin swells when something is over it
-  const BIN_SHRINK         = .6;   // how much a dragged item shrinks over the bin
-  const SWALLOW_MS         = 620;  // spiralling into the bin, like a star into a black hole
+  const BIN_HOVER_GAP      = 54;   // over the bin, the item hangs this far above its centre
+  const BIN_SLAM_MS        = 170;  // the lid falling shut once the item is gone
+  const BIN_HOLE_W         = 5;    // width of the bin's opening that things get sucked through
+  const SWALLOW_MS         = 640;  // being sucked into the bin
   const RESTORE_GLOW_MS    = 1500; // soft red glow on something Ctrl+Z brought back from the bin
   const PANEL_BODY_GIVE    = .07;  // how much the whole list moves while you pull (0 = stuck, 1 = follows)
   const PANEL_STRETCH      = .35;  // how far the grabbed spot stretches toward the pointer
@@ -777,7 +779,7 @@
         d.impacted = true;
         jiggle(d.ghost, Math.abs(d.pvx) >= Math.abs(d.pvy) ? 'x' : 'y');
       }
-      if (dist < .3 && Math.hypot(d.pvx, d.pvy) < 4 && Math.hypot(d.wx, d.wy) < .4 && !d.ghost.getAnimations().length) {
+      if (dist < .3 && (d.hold || 0) < .01 && Math.hypot(d.pvx, d.pvy) < 4 && Math.hypot(d.wx, d.wy) < .4 && !d.ghost.getAnimations().length) {
         // Swap ghost for the real thing in the same frame, with no fade on the real one,
         // so there's nothing to see.
         d.el.style.transition = getComputedStyle(d.el).transition.replace(/opacity [^,]*/, 'opacity 0s');
@@ -792,14 +794,28 @@
     } else {
       d.ghost.style.setProperty('--lift-o', d.phase === 'tension' ? clamp(Math.hypot(d.x - d.sx, d.y - d.sy) / tear, 0, 1).toFixed(3) : '1');
     }
-    // Near the bin the item shrinks towards the pointer, as if being drawn in.
-    d.sc = (d.sc ?? 1) + ((1 - BIN_SHRINK * bin.open) - (d.sc ?? 1)) * .25;
-    d.ghost.style.transformOrigin = `${d.gx}px ${d.gy}px`;
-    d.ghost.style.transform = `translate(${d.px}px, ${d.py}px) rotate(${clamp(d.vx * .25, -2.5, 2.5)}deg)` +
-      (Math.abs(d.sc - 1) > .001 ? ` scale(${d.sc})` : '');
-    d.ghost.style.opacity = d.sc < .999 ? (1 - (1 - d.sc) / BIN_SHRINK * .4).toFixed(3) : '';
-    setWarp(d.ghost, d.gx, d.gy, d.wx, d.wy, KIND[d.kind].radius);
+    // Over the open bin, the item drifts to hang just above it and its near edge gets
+    // tugged down towards the opening, ready to be sucked in.
+    const over = d.phase === 'free' && bin.isOver(d.x, d.y);
+    d.hold = (d.hold || 0) + ((over ? 1 : 0) - (d.hold || 0)) * .14;
+    const e = d.hold * d.hold * (3 - 2 * d.hold);
+    const p = ghostPose(d, e);
+    d.pose = p;
+    d.ghost.style.transformOrigin = '0 0';
+    d.ghost.style.transform = `translate(${p.x + d.gx * p.s}px, ${p.y + d.gy * p.s}px) rotate(${p.rot}deg) ` +
+      `translate(${-d.gx * p.s}px, ${-d.gy * p.s}px) scale(${p.s})`;
+    const tug = e * (18 + 5 * Math.sin(performance.now() / 85));
+    setWarp(d.ghost, d.gx + (d.w / 2 - d.gx) * e, d.gy + (d.h - d.gy) * e, d.wx * (1 - e), d.wy * (1 - e) + tug, KIND[d.kind].radius);
     d.raf = requestAnimationFrame(frame);
+  }
+  // Where the item is drawn: following the pointer (e = 0) or hanging over the bin (e = 1).
+  function ghostPose(d, e) {
+    const rot = clamp(d.vx * .25, -2.5, 2.5) * (1 - e);
+    if (e < .001) return { x: d.px, y: d.py, s: 1, rot };
+    const c = bin.centre();
+    const s = Math.min(d.kind === 'panel' ? .55 : .8, 260 / d.w, 220 / d.h);
+    const bx = c.x - d.w * s / 2, by = c.y - BIN_HOVER_GAP - d.h * s;
+    return { x: d.px + (bx - d.px) * e, y: d.py + (by - d.py) * e, s: 1 + (s - 1) * e, rot };
   }
   function springWarp(d, dt) {
     d.wvx += (-d.wx * 320 - d.wvx * 9) * dt; d.wvy += (-d.wy * 320 - d.wvy * 9) * dt;
@@ -997,7 +1013,7 @@
   // When a task pops free, a round bin springs up at the bottom centre. As the task
   // nears it, the lid lifts and the bin swells a touch. Drop on it and it's swallowed.
   const bin = (() => {
-    const zone = $('binZone'), btn = $('bin'), lid = btn.querySelector('.lid');
+    const zone = $('binZone'), btn = $('bin'), lid = btn.querySelector('.lid'), icon = btn.querySelector('svg');
     let shown = false, open = 0;
     const centre = () => { const r = btn.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; };
     function setOpen(o) {
@@ -1020,7 +1036,7 @@
       hide(delay = 0) {
         if (!shown) return;
         shown = false;
-        zone.classList.remove('show');
+        if (!delay) zone.classList.remove('show');
         btn.animate([{ transform: 'none' }, { transform: 'translateY(20px) scale(0)' }],
           { duration: ms(260), delay: ms(delay), easing: 'cubic-bezier(.5,0,.75,0)', fill: 'forwards' })
           .finished.then(() => setOpen(0), () => {});
@@ -1042,47 +1058,87 @@
         btn.animate([{ transform: 'scale(1)' }, { transform: 'scale(1.08)' }, { transform: 'scale(1)' }],
           { duration: ms(SWALLOW_MS), easing: 'ease-in-out', composite: 'add' });
       },
+      // The lid slams shut (speeding up as it falls); on impact the bin wobbles, the lid
+      // bounces once, the button pulses and the red fades back. Resolves on impact.
       close() {
-        setOpen(0);
-        btn.animate([{ transform: 'scale(1)' }, { transform: 'scale(.9, 1.08)', offset: .3 }, { transform: 'scale(1.05, .96)', offset: .6 }, { transform: 'scale(1)' }],
-          { duration: ms(420), easing: 'ease-out', composite: 'add' });
+        return new Promise(done => {
+          const from = open, t0 = performance.now(), fall = ms(BIN_SLAM_MS);
+          const lidAt = o => `translate(${-1.2 * o}px, ${-2.6 * o}px) rotate(${-32 * o}deg)`;
+          const step = now => {
+            const t = clamp((now - t0) / fall, 0, 1);
+            lid.style.transform = lidAt(from * (1 - t * t * t));
+            if (t < 1) { requestAnimationFrame(step); return; }
+            const size = parseFloat(btn.style.scale) || 1;
+            open = 0;
+            lid.style.transform = lidAt(0);
+            btn.style.scale = '1';
+            btn.classList.remove('hot');
+            lid.animate([{ transform: lidAt(0) }, { transform: lidAt(.16), offset: .35 }, { transform: lidAt(0), offset: .7 }, { transform: lidAt(.03), offset: .85 }, { transform: lidAt(0) }],
+              { duration: ms(340), easing: 'ease-out' });
+            icon.animate([{ rotate: '0deg' }, { rotate: '-9deg', offset: .18 }, { rotate: '7deg', offset: .42 }, { rotate: '-3.5deg', offset: .66 }, { rotate: '1.2deg', offset: .84 }, { rotate: '0deg' }],
+              { duration: ms(520), easing: 'ease-out' });
+            btn.animate([{ transform: `scale(${size})` }, { transform: `scale(${size * 1.1}, ${size * .9})`, offset: .14 },
+              { transform: 'scale(.94, 1.06)', offset: .4 }, { transform: 'scale(1.03, .98)', offset: .65 }, { transform: 'scale(1)' }],
+              { duration: ms(520), easing: 'ease-out', composite: 'add' });
+            done();
+          };
+          requestAnimationFrame(step);
+        });
       },
     };
   })();
 
-  // Swallowed like a star into a black hole: the item spirals in, speeding up, stretching
-  // towards the centre as it shrinks and spins, then the lid snaps shut with a gulp.
+  // Sucked into the bin: the item is cut into thin bands that slide down through a funnel
+  // into the bin's small opening. The edge nearest the bin goes first, squeezing to a
+  // thread, and the rest stretches and follows it in.
   function swallow(d) {
     landing = true;
     cancelAnimationFrame(d.raf);
     d.ghost.getAnimations().forEach(a => a.cancel());
     const c = bin.centre();
     bin.inhale();
-    // Where the grab point is now, relative to the centre.
-    const vx = d.px + d.gx - c.x, vy = d.py + d.gy - c.y;
-    const r0 = Math.max(Math.hypot(vx, vy), 26);       // always at least a small orbit
-    const a0 = Math.hypot(vx, vy) > 2 ? Math.atan2(vy, vx) : -Math.PI / 2;
-    const sc0 = d.sc ?? 1, op0 = parseFloat(d.ghost.style.opacity || '1');
-    const spin = 2 * Math.PI * .9;
+    const p = d.pose || { x: d.px, y: d.py, s: 1 };
+    const W = d.w, H = d.h, s = p.s;
+    const hx = c.x, hy = c.y - 14;                       // the opening, just under the lifted lid
+    const N = clamp(Math.round(H * s / 3), 14, 44);       // thin bands: a smooth funnel
+    const bh = H / N;
+    const strips = [];
+    d.ghost.style.filter = '';
+    d.ghost.style.setProperty('--lift-o', '0');
+    for (let i = 0; i < N; i++) {
+      const el = d.ghost.cloneNode(true);
+      el.style.clipPath = `inset(${i * bh - .5}px -40px ${Math.max(0, H - (i + 1) * bh - .5)}px -40px)`;
+      el.style.transformOrigin = '0 0';
+      document.body.appendChild(el);
+      strips.push(el);
+    }
+    d.ghost.remove();
+    const top = p.y, bottom = p.y + H * s, cx0 = p.x + W * s / 2;
+    const travel = hy - top + 6;                          // far enough for the top edge to go in
+    const F = Math.max(70, (hy - bottom) + H * s * .45);  // length of the funnel above the opening
+    const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
     const t0 = performance.now(), dur = ms(SWALLOW_MS);
     const step = now => {
       const t = clamp((now - t0) / dur, 0, 1);
-      const e = t * t * (1.6 - .6 * t);                  // eases in: slow drift, fast plunge
-      const ang = a0 + spin * e, rad = r0 * (1 - e);
-      const gx = c.x + Math.cos(ang) * rad, gy = c.y + Math.sin(ang) * rad;
-      const rot = 420 * e * e;
-      const sc = sc0 * Math.pow(1 - e, 1.15);
-      d.ghost.style.transform = `translate(${gx - d.gx}px, ${gy - d.gy}px) rotate(${rot}deg) scale(${Math.max(sc, .001)})`;
-      d.ghost.style.opacity = (op0 * (1 - Math.pow(t, 3))).toFixed(3);
-      // Stretch towards the centre (in the item's own, rotated frame).
-      const pull = 70 * Math.sin(Math.PI * Math.min(t * 1.15, 1));
-      const dir = Math.atan2(c.y - gy, c.x - gx) - rot * Math.PI / 180;
-      setWarp(d.ghost, d.gx, d.gy, Math.cos(dir) * pull, Math.sin(dir) * pull, KIND[d.kind].radius);
+      const D = travel * Math.pow(t, 1.7);                 // slow at first, then a hard pull
+      const k = smooth(0, .28, t);                         // the funnel forms as the suction starts
+      for (let i = 0; i < N; i++) {
+        const el = strips[i];
+        const y = top + i * bh * s + D;                    // this band's top on screen
+        const u = hy - y;                                  // how far above the opening it is
+        if (u <= 0) { el.style.visibility = 'hidden'; continue; }
+        const f = smooth(0, F, u);                         // 0 at the opening, 1 well above it
+        const wf = 1 + ((BIN_HOLE_W / (W * s) + (1 - BIN_HOLE_W / (W * s)) * f) - 1) * k;
+        const sx = s * wf;
+        const cx = cx0 + (hx - cx0) * (1 - f) * k;
+        const sy = s * (1 + (1 - f) * k * 2.4);            // bands stretch as they're pulled thin
+        el.style.transform = `translate(${cx - sx * W / 2}px, ${y - sy * i * bh}px) scale(${sx}, ${sy})`;
+        el.style.opacity = clamp(u / 10, 0, 1).toFixed(3);
+      }
       if (t < 1) { requestAnimationFrame(step); return; }
-      d.ghost.remove();
-      bin.close();
-      bin.hide(380);
+      strips.forEach(el => el.remove());
       landing = false;
+      bin.close().then(() => bin.hide(560));
     };
     requestAnimationFrame(step);
 
