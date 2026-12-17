@@ -1774,6 +1774,7 @@
       // Repeat needs a date or a time; how often needs a date (a time alone repeats daily).
       // An alert needs a time (or All day).
       if (!v.date && !v.time) v.repeat = null;
+      if (!v.date && v.time) v.repeat = 'daily'; // a time alone always repeats daily
       if (!v.date && v.repeat) { v.repeat = 'daily'; every = 'daily'; }
       if (!v.time) v.alert = null;
       row.classList.toggle('can-repeat', !!(v.date || v.time));
@@ -1793,14 +1794,26 @@
     row.addEventListener('click', e => {
       const b = e.target.closest('button');
       if (!b) return;
-      if (b.classList.contains('rem-date')) picker.calendar(b, v.date, d => { v.date = d; paint(); });
+      if (b.classList.contains('rem-date')) picker.calendar(b, v.date, d => {
+        // Time first, then a date: it's a one-off now, so repeat switches off.
+        if (d && !v.date && v.time) v.repeat = null;
+        v.date = d; paint();
+      });
       else if (b.classList.contains('rem-time')) {
         const items = TIMES.some(t => t[0] === v.time) || !v.time ? TIMES : [...TIMES, [v.time, v.time]];
         picker.menu(b, items, v.time || '', t => { v.time = t || null; paint(); }, `${pad2(new Date().getHours())}:00`);
       }
       else if (b.classList.contains('rem-every')) picker.menu(b, REPEATS, every, r => { every = r; v.repeat = r; paint(); });
       else if (b.classList.contains('rem-before')) picker.menu(b, ALERTS, before, a => { before = a; v.alert = a; paint(); });
-      else if (b.classList.contains('rem-repeat')) { v.repeat = v.repeat ? null : every; picker.close(); paint(); }
+      else if (b.classList.contains('rem-repeat')) {
+        picker.close();
+        if (!v.date && v.time) { // can't be turned off: a time alone must repeat
+          b.classList.remove('deny'); void b.offsetWidth; b.classList.add('deny');
+          b.addEventListener('animationend', () => b.classList.remove('deny'), { once: true });
+          return;
+        }
+        v.repeat = v.repeat ? null : every; paint();
+      }
       else if (b.classList.contains('rem-alert')) { v.alert = v.alert != null ? null : before; picker.close(); paint(); }
     });
     paint();
