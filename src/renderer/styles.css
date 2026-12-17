@@ -588,16 +588,11 @@ h1 > .wipe-out { -webkit-mask-image: linear-gradient(90deg, transparent 33%, #00
 .rem-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .rem-pill {
   position: relative; height: 28px; border: 0; border-radius: 9px; padding: 0 10px; background: var(--line); color: var(--muted);
-  font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; outline: none; transition: background .2s, color .2s;
-  -webkit-appearance: none; appearance: none;
+  font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; outline: none;
+  box-shadow: 0 0 0 0 transparent, inset 0 0 0 1px transparent; transition: background .2s, color .2s, box-shadow .25s;
 }
 .rem-pill:hover, .rem-pill:focus-visible { color: var(--text); }
 .rem-pill.set { color: var(--text); background: var(--accent-soft); }
-select.rem-pill { padding-right: 24px; background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(-45deg, transparent 50%, currentColor 50%);
-  background-position: right 12px top 12px, right 8px top 12px; background-size: 4px 4px; background-repeat: no-repeat; }
-select.rem-pill.set { background-color: var(--accent-soft); }
-select.rem-pill option { color: initial; }
-.rem-date-in { position: absolute; inset: 0; opacity: 0; pointer-events: none; width: 100%; }
 .rem-tog { width: 28px; height: 28px; border: 0; border-radius: 9px; padding: 0; background: none; color: var(--muted); display: grid; place-items: center; cursor: pointer; transition: background .2s, color .2s, transform .3s var(--ease-spring); }
 .rem-tog svg { width: 16px; height: 16px; }
 .rem-tog:hover { background: var(--line); color: var(--text); }
@@ -641,4 +636,31 @@ select.rem-pill option { color: initial; }
 .task.reminder { flex-wrap: wrap; }
 .rem-opts.repeat-on .rem-every, .rem-opts.alert-on .rem-before { color: var(--text); background-color: var(--accent-soft); }
 .rem-pill { padding: 0 9px; }
-select.rem-pill { padding-right: 22px; }
+
+/* Being picked: the same accent ring as a text box being typed in */
+.rem-pill.picking { color: var(--text); box-shadow: 0 0 0 3px var(--accent-soft), inset 0 0 0 1px var(--accent); }
+
+/* Pickers: a small floating panel */
+.picker {
+  position: fixed; z-index: 400; padding: 6px; border-radius: 14px; background: var(--panel);
+  box-shadow: var(--lift), 0 0 0 1px var(--line); opacity: 0; transform: translateY(-4px) scale(.97);
+  transition: opacity .18s, transform .3s var(--ease-out);
+}
+.picker.open { opacity: 1; transform: none; }
+.picker.menu { display: flex; flex-direction: column; min-width: 120px; max-height: 260px; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.picker.menu button, .picker.cal button {
+  border: 0; background: none; color: var(--text); font: inherit; font-size: 13px; cursor: pointer; border-radius: 9px;
+  transition: background .15s, color .15s;
+}
+.picker.menu button { text-align: left; padding: 7px 12px; flex: none; }
+.picker.menu button:hover, .picker.cal button:hover { background: var(--line); }
+.picker.menu button.sel { color: var(--accent); font-weight: 650; background: var(--accent-soft); }
+.picker.cal { width: 252px; padding: 10px; }
+.cal-head { display: flex; align-items: center; justify-content: space-between; padding: 0 2px 8px; font-size: 13.5px; font-weight: 650; }
+.picker.cal .cal-nav { width: 28px; height: 28px; display: grid; place-items: center; color: var(--muted); }
+.cal-nav svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.cal-week, .cal-days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; text-align: center; }
+.cal-week span { font-size: 11px; font-weight: 600; color: var(--muted); padding-bottom: 4px; }
+.picker.cal .cal-days button { height: 30px; padding: 0; font-variant-numeric: tabular-nums; }
+.picker.cal .cal-days button.today { color: var(--accent); font-weight: 700; }
+.picker.cal .cal-days button.sel { background: var(--accent); color: #fff; font-weight: 650; }

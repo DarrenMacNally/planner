@@ -116,7 +116,9 @@
   }
 
   const state = loadState();
-  const save = () => { storage.save(state); schedulePrune(); };
+  const save = () => { storage.save(state); schedulePrune(); scheduleAutoLists(); };
+  let autoTimer = 0;
+  function scheduleAutoLists() { clearTimeout(autoTimer); autoTimer = setTimeout(() => autoLists(), 700); }
   function schedulePrune() { setTimeout(() => pics.prune(), 0); }
   const listById = id => state.lists.find(l => l.id === id);
   function taskLoc(id) {
@@ -283,6 +285,7 @@
     const task = normalizeTask({ title });
     if (image) task.image = image;
     if (list.kind === 'reminder') task.rem = rem || blankRem();
+    delete list.auto;
     list.tasks.push(task);
     save();
     const panel = panelFor(listId);
@@ -489,6 +492,7 @@
     const list = listById(id);
     if (!list) return;
     list.name = text;
+    delete list.auto;
     save();
     const p = panelFor(id);
     if (p) p.querySelector('.panel-name').textContent = text;
@@ -525,6 +529,36 @@
     updateMeta();
   }
 
+  // "Converted tasks" / "Converted reminders" lists made automatically fold away once
+  // they're empty (unless renamed or used). They come back if something returns to them.
+  function autoLists() {
+    if (pdrag || settling || landing || swallowing) { scheduleAutoLists(); return; }
+    let rerender = false;
+    for (const list of state.lists) {
+      const open = list.tasks.some(t => !t.done);
+      if (list.hidden && open) { delete list.hidden; rerender = rerender || list.kind === boardKind; }
+      else if (list.auto && !list.hidden && !open) {
+        list.hidden = true;
+        if (state.activeListId === list.id) { const n = boardLists()[0]; state.activeListId = n ? n.id : null; }
+        const panel = list.kind === boardKind && panelFor(list.id);
+        if (panel) animatePanelOut(panel).then(() => { panel.remove(); renderChips(); markCurrentPanel(true); updateMeta(); });
+      }
+    }
+    storage.save(state);
+    if (rerender) renderBoard(false);
+  }
+  async function animatePanelOut(panel) {
+    if (shell.classList.contains('narrow')) return;
+    const w = panel.offsetWidth;
+    const gap = parseFloat(getComputedStyle(board).columnGap) || 0;
+    panel.style.overflow = 'hidden';
+    await panel.animate([
+      { opacity: 1, transform: 'none', width: w + 'px', marginRight: '0px' },
+      { opacity: 0, transform: 'scale(.94)', width: w + 'px', marginRight: '0px', offset: .45 },
+      { opacity: 0, transform: 'scale(.94)', width: '0px', marginRight: -gap + 'px' },
+    ], { duration: ms(PANEL_OUT_MS), easing: EASE_IN_OUT, fill: 'forwards' }).finished.catch(() => {});
+  }
+
   // ===================== Compact view: current list =====================
   function markCurrentPanel(animate) {
     let prevIndex = -1;
@@ -555,7 +589,7 @@
   // shows that page's lists.
   const BOARD_PAGES = ['tasks', 'reminders'];
   let boardKind = state.ui.page === 'reminders' ? 'reminder' : 'task';
-  function boardLists() { return state.lists.filter(l => l.kind === boardKind); }
+  function boardLists() { return state.lists.filter(l => l.kind === boardKind && !l.hidden); }
   // Put the shown lists in this order, leaving the other page's lists where they are.
   function reorderLists(order) {
     const slots = [], shown = [];
@@ -1177,6 +1211,9 @@
       renderChips();
       if (order.join() !== d.before.join()) pushUndo({ kind: 'panel', order: d.before });
     } else {
+      // Dropped into a "Converted" list: it's now a list you're using, so it stays.
+      const into = d.el.closest('.panel');
+      if (into && d.home && d.home.ul.closest('.panel') !== into) { const l = listById(into.dataset.list); if (l) delete l.auto; }
       syncOrder(state.lists.map(l => l.id));
       const after = taskOrder();
       if (JSON.stringify(after) !== JSON.stringify(d.before)) pushUndo({ kind: 'task', order: d.before, task: d.el.dataset.id });
@@ -1617,51 +1654,142 @@
     meta.innerHTML = bits.join('');
     li.classList.toggle('alerting', isAlerting(task));
   }
+  // Our own pop-up pickers (calendar, lists of choices), styled like the panels.
+  // They float above everything and never take focus, so editing carries on.
+  const picker = (() => {
+    let pop = null, anchor = null, onClose = null;
+    function close() {
+      if (!pop) return;
+      const p = pop, a = anchor;
+      pop = null; anchor = null;
+      a.classList.remove('picking');
+      p.classList.remove('open');
+      setTimeout(() => p.remove(), 220);
+      if (onClose) { const f = onClose; onClose = null; f(); }
+    }
+    function place(p, a) {
+      const r = a.getBoundingClientRect(), w = p.offsetWidth, h = p.offsetHeight;
+      let left = clamp(r.left, 8, innerWidth - w - 8), top = r.bottom + 6;
+      if (top + h > innerHeight - 8) top = Math.max(8, r.top - h - 6);
+      p.style.left = left + 'px'; p.style.top = top + 'px';
+      p.style.transformOrigin = `${r.left + r.width / 2 - left}px ${top > r.top ? 0 : h}px`;
+    }
+    function open(a, build, closed) {
+      if (anchor === a) { close(); return; }
+      close();
+      pop = document.createElement('div');
+      pop.className = 'picker';
+      pop.addEventListener('pointerdown', e => e.preventDefault()); // keep the cursor where it was
+      build(pop);
+      document.body.appendChild(pop);
+      anchor = a; onClose = closed || null;
+      a.classList.add('picking');
+      place(pop, a);
+      requestAnimationFrame(() => pop && pop.classList.add('open'));
+      return pop;
+    }
+    addEventListener('pointerdown', e => { if (pop && !pop.contains(e.target) && !anchor.contains(e.target)) close(); }, true);
+    addEventListener('keydown', e => { if (pop && e.key === 'Escape') { e.stopPropagation(); close(); } }, true);
+    addEventListener('resize', close);
+    document.addEventListener('scroll', e => { if (pop && !pop.contains(e.target)) close(); }, true);
+    // A list of choices; the chosen one is marked.
+    function menu(a, items, value, pick, near) {
+      open(a, p => {
+        p.classList.add('menu');
+        for (const [v, label] of items) {
+          const b = document.createElement('button');
+          b.type = 'button'; b.textContent = label; b.className = v === value ? 'sel' : '';
+          b.addEventListener('click', () => { pick(v); close(); });
+          p.appendChild(b);
+        }
+        requestAnimationFrame(() => { const sel = p.querySelector('.sel:not(:first-child)') || (near != null && [...p.children].find(x => x.textContent === near)); if (sel) p.scrollTop = sel.offsetTop - p.clientHeight / 2 + sel.offsetHeight / 2; });
+      });
+    }
+    // A month calendar. Picking the chosen day again clears it.
+    function calendar(a, value, pick) {
+      const today = isoDay(new Date());
+      let view = value ? new Date(value + 'T00:00') : new Date();
+      view = new Date(view.getFullYear(), view.getMonth(), 1);
+      open(a, p => {
+        p.classList.add('cal');
+        const draw = (dir) => {
+          const y = view.getFullYear(), m = view.getMonth();
+          const first = (new Date(y, m, 1).getDay() + 6) % 7; // Monday first
+          const days = new Date(y, m + 1, 0).getDate();
+          let cells = '';
+          for (let i = 0; i < first; i++) cells += '<span></span>';
+          for (let d = 1; d <= days; d++) {
+            const iso = `${y}-${pad2(m + 1)}-${pad2(d)}`;
+            cells += `<button type="button" data-day="${iso}" class="${iso === value ? 'sel' : ''}${iso === today ? ' today' : ''}">${d}</button>`;
+          }
+          p.innerHTML =
+            `<div class="cal-head"><button type="button" class="cal-nav" data-step="-1"><svg viewBox="0 0 24 24"><path d="M14.5 6.5L9 12l5.5 5.5"/></svg></button>` +
+            `<span>${view.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })}</span>` +
+            `<button type="button" class="cal-nav" data-step="1"><svg viewBox="0 0 24 24"><path d="M9.5 6.5L15 12l-5.5 5.5"/></svg></button></div>` +
+            `<div class="cal-week">${['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'].map(d => `<span>${d}</span>`).join('')}</div>` +
+            `<div class="cal-days">${cells}</div>`;
+          if (dir) p.querySelector('.cal-days').animate([{ opacity: 0, transform: `translateX(${dir * 12}px)` }, { opacity: 1, transform: 'none' }], { duration: ms(240), easing: EASE_OUT });
+        };
+        p.addEventListener('click', e => {
+          const nav = e.target.closest('.cal-nav');
+          if (nav) { view = new Date(view.getFullYear(), view.getMonth() + +nav.dataset.step, 1); draw(+nav.dataset.step); return; }
+          const day = e.target.closest('[data-day]');
+          if (day) { pick(day.dataset.day === value ? null : day.dataset.day); close(); }
+        });
+        draw(0);
+      });
+    }
+    return { menu, calendar, close };
+  })();
+
   // Date · time · repeat (and how often) · alert (and how long before).
   function remControls(rem) {
-    rem = rem || blankRem();
+    let v = { ...blankRem(), ...(rem || {}) };
+    let every = v.repeat || 'daily', before = v.alert != null ? v.alert : 15;
     const row = document.createElement('div');
     row.className = 'rem-opts';
-    let times = '<option value="">Time</option><option value="all">All day</option>';
-    for (let h = 0; h < 24; h++) for (let m = 0; m < 60; m += 15) times += `<option>${pad2(h)}:${pad2(m)}</option>`;
     row.innerHTML =
-      `<button type="button" class="rem-pill rem-date">Date<input class="rem-date-in" type="date" tabindex="-1"></button>` +
-      `<select class="rem-pill rem-time" aria-label="Time">${times}</select>` +
+      `<button type="button" class="rem-pill rem-date"></button>` +
+      `<button type="button" class="rem-pill rem-time"></button>` +
       `<button type="button" class="rem-tog rem-repeat" aria-label="Repeat">${ICON_REPEAT}</button>` +
-      `<select class="rem-pill rem-every" aria-label="Repeat every">${REPEATS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>` +
+      `<button type="button" class="rem-pill rem-every"></button>` +
       `<button type="button" class="rem-tog rem-alert" aria-label="Alert">${ICON_BELL}</button>` +
-      `<select class="rem-pill rem-before" aria-label="Alert before">${ALERTS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>`;
-    const date = row.querySelector('.rem-date'), dateIn = row.querySelector('.rem-date-in'), time = row.querySelector('.rem-time');
-    const showDate = () => { date.firstChild.textContent = dateIn.value ? dayLabel(dateIn.value) : 'Date'; date.classList.toggle('set', !!dateIn.value); };
-    const showTime = () => time.classList.toggle('set', !!time.value);
-    dateIn.value = rem.date || '';
-    time.value = rem.time && ![...time.options].some(o => o.value === rem.time) ? (time.add(new Option(rem.time, rem.time), 2), rem.time) : (rem.time || '');
-    row.classList.toggle('repeat-on', !!rem.repeat);
-    row.classList.toggle('alert-on', rem.alert != null);
-    row.querySelector('.rem-repeat').classList.toggle('on', !!rem.repeat);
-    row.querySelector('.rem-alert').classList.toggle('on', rem.alert != null);
-    if (rem.repeat) row.querySelector('.rem-every').value = rem.repeat;
-    if (rem.alert != null) row.querySelector('.rem-before').value = String(rem.alert);
-    showDate(); showTime();
-    date.addEventListener('click', () => { try { dateIn.showPicker(); } catch (e) { dateIn.focus(); } });
-    dateIn.addEventListener('change', showDate);
-    time.addEventListener('change', showTime);
+      `<button type="button" class="rem-pill rem-before"></button>`;
+    const $r = c => row.querySelector(c);
+    const TIMES = [['', 'No time'], ['all', 'All day']];
+    for (let h = 0; h < 24; h++) for (let m = 0; m < 60; m += 15) TIMES.push([`${pad2(h)}:${pad2(m)}`, `${pad2(h)}:${pad2(m)}`]);
+    const paint = () => {
+      $r('.rem-date').textContent = v.date ? dayLabel(v.date) : 'Date';
+      $r('.rem-date').classList.toggle('set', !!v.date);
+      $r('.rem-time').textContent = v.time === 'all' ? 'All day' : v.time || 'Time';
+      $r('.rem-time').classList.toggle('set', !!v.time);
+      $r('.rem-every').textContent = REPEATS.find(r => r[0] === every)[1];
+      $r('.rem-before').textContent = ALERTS.find(a => a[0] === before)[1];
+      row.classList.toggle('repeat-on', !!v.repeat);
+      row.classList.toggle('alert-on', v.alert != null);
+      $r('.rem-repeat').classList.toggle('on', !!v.repeat);
+      $r('.rem-alert').classList.toggle('on', v.alert != null);
+    };
     row.addEventListener('click', e => {
-      const tog = e.target.closest('.rem-tog');
-      if (!tog) return;
-      const on = tog.classList.toggle('on');
-      row.classList.toggle(tog.classList.contains('rem-repeat') ? 'repeat-on' : 'alert-on', on);
+      const b = e.target.closest('button');
+      if (!b) return;
+      if (b.classList.contains('rem-date')) picker.calendar(b, v.date, d => { v.date = d; paint(); });
+      else if (b.classList.contains('rem-time')) {
+        const items = TIMES.some(t => t[0] === v.time) || !v.time ? TIMES : [...TIMES, [v.time, v.time]];
+        picker.menu(b, items, v.time || '', t => { v.time = t || null; paint(); }, `${pad2(new Date().getHours())}:00`);
+      }
+      else if (b.classList.contains('rem-every')) picker.menu(b, REPEATS, every, r => { every = r; v.repeat = r; paint(); });
+      else if (b.classList.contains('rem-before')) picker.menu(b, ALERTS, before, a => { before = a; v.alert = a; paint(); });
+      else if (b.classList.contains('rem-repeat')) { v.repeat = v.repeat ? null : every; picker.close(); paint(); }
+      else if (b.classList.contains('rem-alert')) { v.alert = v.alert != null ? null : before; picker.close(); paint(); }
     });
+    paint();
     row.readRem = () => {
-      const r = {
-        date: dateIn.value || null, time: time.value || null,
-        repeat: row.classList.contains('repeat-on') ? row.querySelector('.rem-every').value : null,
-        alert: row.classList.contains('alert-on') ? +row.querySelector('.rem-before').value : null,
-      };
+      const r = { date: v.date || null, time: v.time || null, repeat: v.repeat || null, alert: v.alert != null ? v.alert : null };
       if (!r.date && (r.time || r.repeat)) r.date = isoDay(new Date()); // a time or repeat with no date means today
       return r;
     };
-    row.reset = () => { dateIn.value = ''; time.value = ''; row.classList.remove('repeat-on', 'alert-on'); row.querySelectorAll('.rem-tog').forEach(b => b.classList.remove('on')); showDate(); showTime(); };
+    row.reset = () => { v = blankRem(); picker.close(); paint(); };
     return row;
   }
   // Keep `ack` only while it still matches the same due time.
@@ -1764,8 +1892,9 @@
       if (loc) {
         const { list, task } = loc, index = list.tasks.indexOf(task);
         const name = toKind === 'reminder' ? 'Converted tasks' : 'Converted reminders';
-        let target = state.lists.find(l => l.kind === toKind && l.name === name), created = false;
-        if (!target) { target = { id: uid(), name, kind: toKind, tasks: [] }; state.lists.push(target); created = true; }
+        let target = state.lists.find(l => l.kind === toKind && l.name === name && (l.auto || !l.hidden)), created = false;
+        if (!target) { target = { id: uid(), name, kind: toKind, tasks: [], auto: true }; state.lists.push(target); created = true; }
+        delete target.hidden;
         const oldRem = task.rem;
         list.tasks.splice(index, 1);
         if (toKind === 'reminder') task.rem = blankRem(); else delete task.rem;
