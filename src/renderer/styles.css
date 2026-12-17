@@ -132,6 +132,7 @@ h1 { font-size: 28px; font-weight: 650; letter-spacing: -.025em; margin: 0; }
 
 .page { position: absolute; inset: 0; display: flex; flex-direction: column; visibility: hidden; background: var(--page); }
 .shell[data-page="tasks"] .page[data-page="tasks"],
+.shell[data-page="reminders"] .page[data-page="reminders"],
 .shell[data-page="done"] .page[data-page="done"],
 .shell[data-page="settings"] .page[data-page="settings"],
 .shell[data-page="notes"] .page[data-page="notes"] { visibility: visible; z-index: 1; }
@@ -199,7 +200,7 @@ h1 { font-size: 28px; font-weight: 650; letter-spacing: -.025em; margin: 0; }
 }
 .shell.narrow .task, .done-group .task { background: var(--surface); box-shadow: var(--shadow); }
 .task:hover { background: var(--task-hover); }
-.page[data-page="tasks"] .task { touch-action: none; cursor: grab; }
+.page[data-page="tasks"] .task, .page[data-page="reminders"] .task { touch-action: none; cursor: grab; }
 .task.placeholder { opacity: 0; }
 
 .check {
@@ -278,7 +279,7 @@ h1 { font-size: 28px; font-weight: 650; letter-spacing: -.025em; margin: 0; }
 /* ================= Compact view: tabs and list chips ================= */
 .tabs { position: relative; display: flex; gap: 2px; margin: 12px 20px 0; border-bottom: 1px solid var(--line); }
 .tab {
-  background: none; border: 0; padding: 10px 12px; font-size: 14px; font-weight: 550;
+  background: none; border: 0; padding: 10px 9px; font-size: 14px; font-weight: 550;
   color: var(--muted); cursor: pointer; transition: color .25s; display: inline-flex; align-items: center;
 }
 .tab:hover, .tab.active { color: var(--text); }
@@ -291,7 +292,7 @@ h1 { font-size: 28px; font-weight: 650; letter-spacing: -.025em; margin: 0; }
   transition: opacity .3s, max-height .4s var(--ease-out); max-height: 60px;
 }
 .chips::-webkit-scrollbar { display: none; }
-.shell:not([data-page="tasks"]) .chips { opacity: 0; max-height: 0; padding-top: 0; pointer-events: none; }
+.shell:not([data-page="tasks"]):not([data-page="reminders"]) .chips { opacity: 0; max-height: 0; padding-top: 0; pointer-events: none; }
 .chip {
   flex: none; height: 30px; padding: 0 12px; border-radius: 15px; border: 0; cursor: pointer;
   background: var(--line); color: var(--muted); font-size: 13px; font-weight: 550;
@@ -574,3 +575,70 @@ h1 > .wipe-out { -webkit-mask-image: linear-gradient(90deg, transparent 33%, #00
 .task .pic-x svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; }
 .task .pic-x:hover { background: rgba(0, 0, 0, .7); }
 .task.editing .pic-x { opacity: 1; transform: none; pointer-events: auto; }
+
+/* ================= Reminders ================= */
+.board-shadow { pointer-events: none; }
+.sort-btn { width: 30px; height: 30px; border: 0; border-radius: 9px; background: none; color: var(--muted); display: grid; place-items: center; cursor: pointer; transition: background .2s, color .2s, transform .3s var(--ease-spring); }
+.sort-btn:hover { background: var(--line); color: var(--text); }
+.sort-btn:active { transform: scale(.9); }
+.sort-btn svg, .rem-tog svg, .rem-meta svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.sort-btn svg { width: 18px; height: 18px; }
+
+/* Options row: date, time, repeat, alert */
+.rem-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.rem-pill {
+  position: relative; height: 28px; border: 0; border-radius: 9px; padding: 0 10px; background: var(--line); color: var(--muted);
+  font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; outline: none; transition: background .2s, color .2s;
+  -webkit-appearance: none; appearance: none;
+}
+.rem-pill:hover, .rem-pill:focus-visible { color: var(--text); }
+.rem-pill.set { color: var(--text); background: var(--accent-soft); }
+select.rem-pill { padding-right: 24px; background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(-45deg, transparent 50%, currentColor 50%);
+  background-position: right 12px top 12px, right 8px top 12px; background-size: 4px 4px; background-repeat: no-repeat; }
+select.rem-pill.set { background-color: var(--accent-soft); }
+select.rem-pill option { color: initial; }
+.rem-date-in { position: absolute; inset: 0; opacity: 0; pointer-events: none; width: 100%; }
+.rem-tog { width: 28px; height: 28px; border: 0; border-radius: 9px; padding: 0; background: none; color: var(--muted); display: grid; place-items: center; cursor: pointer; transition: background .2s, color .2s, transform .3s var(--ease-spring); }
+.rem-tog svg { width: 16px; height: 16px; }
+.rem-tog:hover { background: var(--line); color: var(--text); }
+.rem-tog.on { color: var(--accent); background: var(--accent-soft); }
+.rem-tog:active { transform: scale(.88); }
+.rem-opts .rem-every, .rem-opts .rem-before { display: none; }
+.rem-opts.repeat-on .rem-every, .rem-opts.alert-on .rem-before { display: block; animation: rem-pop .3s var(--ease-out); }
+@keyframes rem-pop { from { opacity: 0; transform: translateX(-4px); } }
+
+/* In the new-reminder box: slides open while you're writing one */
+.composer .rem-wrap { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .3s var(--ease-out); }
+.composer .rem-wrap > .rem-opts { min-height: 0; overflow: hidden; padding-top: 0; transition: padding-top .3s var(--ease-out); }
+.composer:focus-within .rem-wrap, .composer.has-text .rem-wrap { grid-template-rows: 1fr; }
+.composer:focus-within .rem-wrap > .rem-opts, .composer.has-text .rem-wrap > .rem-opts { padding-top: 6px; overflow: visible; }
+
+/* On a reminder */
+.rem-meta { display: flex; align-items: center; gap: 6px; margin-top: 2px; font-size: 12px; color: var(--muted); }
+.rem-meta:empty { display: none; }
+.rem-meta svg { width: 13px; height: 13px; }
+.task.editing .rem-meta { display: none; }
+.task > .rem-opts { flex: 0 0 calc(100% - 5px); order: 2; padding: 2px 0 0 32px; }
+.task.has-pic > .rem-opts { order: 1; }
+.task.has-pic > .pic { order: 2; }
+
+/* Alert: a red dot on the reminder and on the Reminders icon */
+.task.alerting::after, .nav-item.alerting::after, .tab.alerting::after {
+  content: ""; position: absolute; top: 7px; right: 7px; width: 8px; height: 8px; border-radius: 50%;
+  background: var(--danger); box-shadow: 0 0 0 2px var(--panel); animation: dot-in .4s var(--ease-spring);
+}
+.nav-item.alerting::after { top: 9px; right: 9px; box-shadow: 0 0 0 2px var(--sidebar, var(--page)); }
+.tab { position: relative; }
+.tab.alerting::after { top: 6px; right: 4px; }
+@keyframes dot-in { from { transform: scale(0); } }
+
+/* Dragging a task to the sidebar: the other page's icon swells to take it */
+.nav-item > svg { transition: transform .25s var(--ease-out); }
+.nav-item.drop-near > svg { transition: none; }
+.nav-item.drop-over { background: var(--accent-soft); color: var(--accent); }
+/* The sidebar comes over the dragged task as it nears, so it drops into the icon */
+.shell.nav-drop .sidebar { z-index: 101; }
+.task.reminder { flex-wrap: wrap; }
+.rem-opts.repeat-on .rem-every, .rem-opts.alert-on .rem-before { color: var(--text); background-color: var(--accent-soft); }
+.rem-pill { padding: 0 9px; }
+select.rem-pill { padding-right: 22px; }

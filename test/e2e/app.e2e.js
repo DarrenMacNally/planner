@@ -251,6 +251,26 @@ const path = require('path');
   assert.equal(await win.locator('.pic-view').count(), 0);
   assert.equal(await win.locator('.task.editing').count(), 0);
 
+  // Reminders: its own board; a reminder with a time and an alert that's due shows a red dot.
+  await win.click('.nav-item[data-page="reminders"]');
+  await win.waitForTimeout(800);
+  const remBox = win.locator('.page[data-page="reminders"] .composer > input').first();
+  await remBox.click();
+  await remBox.type('Dentist');
+  await win.evaluate(() => {
+    const d = new Date(), iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const i = document.querySelector('.composer .rem-date-in'); i.value = iso; i.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await win.selectOption('.composer .rem-time', 'all');
+  await win.click('.composer .rem-alert');
+  await remBox.press('Enter');
+  await win.waitForTimeout(500);
+  assert.equal(await win.locator('.page[data-page="reminders"] .task.alerting').count(), 1);
+  assert.equal(await win.locator('.nav-item[data-page="reminders"].alerting').count(), 1);
+  await shot(win, 'reminders');
+  await win.click('.nav-item[data-page="tasks"]');
+  await win.waitForTimeout(700);
+
   // Ctrl+scroll zooms everything, within 75%..150%.
   const zoomBy = async (notches) => {
     await win.mouse.move(700, 400);
@@ -278,12 +298,15 @@ const path = require('path');
 
   const saved = JSON.parse(fs.readFileSync(path.join(dir, 'planner-data.json'), 'utf8'));
   assert.equal(saved.theme, 'dark');
-  assert.deepEqual(saved.lists.map(l => l.name), ['Tasks', 'Groceries']);
-  assert.deepEqual(saved.lists[0].tasks.filter(t => !t.done).map(t => t.title), ['Book dentist', 'Renew car insurance']);
-  assert.deepEqual(saved.lists[1].tasks.filter(t => !t.done).map(t => t.title), ['Bread']);
-  assert.deepEqual(saved.lists[1].tasks.filter(t => t.done).map(t => t.title), ['Oat milk']);
+  const taskLists = saved.lists.filter(l => l.kind === 'task');
+  assert.deepEqual(saved.lists.filter(l => l.kind === 'task').map(l => l.name), ['Tasks', 'Groceries']);
+  assert.deepEqual(saved.lists.filter(l => l.kind === 'reminder').map(l => l.name), ['Reminders']);
+  assert.equal(saved.lists.find(l => l.kind === 'reminder').tasks[0].rem.alert, 5);
+  assert.deepEqual(taskLists[0].tasks.filter(t => !t.done).map(t => t.title), ['Book dentist', 'Renew car insurance']);
+  assert.deepEqual(taskLists[1].tasks.filter(t => !t.done).map(t => t.title), ['Bread']);
+  assert.deepEqual(taskLists[1].tasks.filter(t => t.done).map(t => t.title), ['Oat milk']);
   assert.deepEqual(saved.notes.map(n => n.title), ['Note 1', 'Ideas']);
-  assert.equal(saved.lists[0].tasks.find(t => t.id === 'a').image.id, picId);
+  assert.equal(taskLists[0].tasks.find(t => t.id === 'a').image.id, picId);
   assert.match(saved.notes[0].html, /Plan <b>trip 🎉<\/b>/);
 
   // Reopen: everything is still there, including the narrow size.

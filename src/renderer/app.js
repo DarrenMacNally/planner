@@ -95,7 +95,8 @@
   function loadState() {
     const s = storage.load() || {};
     const lists = Array.isArray(s.lists) ? s.lists : [{ id: uid(), name: 'Tasks', tasks: [] }];
-    lists.forEach(l => { l.id = l.id || uid(); l.name = String(l.name || 'Untitled list'); l.tasks = (l.tasks || []).map(normalizeTask); });
+    lists.forEach(l => { l.id = l.id || uid(); l.name = String(l.name || 'Untitled list'); l.kind = l.kind === 'reminder' ? 'reminder' : 'task'; l.tasks = (l.tasks || []).map(normalizeTask); });
+    if (!lists.some(l => l.kind === 'reminder')) lists.push({ id: uid(), name: 'Reminders', kind: 'reminder', tasks: [] });
     const ui = s.ui || {};
     const notes = (Array.isArray(s.notes) ? s.notes : [{ title: 'Note 1', html: '' }])
       .map(n => ({ ...n, id: n.id || uid(), title: String(n.title || 'Note'), html: String(n.html || '') }));
@@ -105,9 +106,10 @@
       theme: s.theme || null,
       lists,
       activeListId: lists.some(l => l.id === s.activeListId) ? s.activeListId : (lists[0] ? lists[0].id : null),
+      activeReminderListId: lists.some(l => l.id === s.activeReminderListId) ? s.activeReminderListId : null,
       notes,
       activeNoteId: notes.some(n => n.id === s.activeNoteId) ? s.activeNoteId : (notes[0] ? notes[0].id : null),
-      ui: { ...ui, page: ['done', 'notes'].includes(ui.page) ? ui.page : 'tasks', zoom: clamp(+ui.zoom || 1, ZOOM_MIN, ZOOM_MAX),
+      ui: { ...ui, page: ['done', 'notes', 'reminders'].includes(ui.page) ? ui.page : 'tasks', zoom: clamp(+ui.zoom || 1, ZOOM_MIN, ZOOM_MAX),
         panelWidth: clamp(Math.round(+ui.panelWidth || PANEL_W_DEFAULT), PANEL_W_MIN, PANEL_W_MAX),
         noteSizes: Object.fromEntries(Object.entries(NOTE_SIZES).map(([k, d]) => [k, clamp(Math.round(+(ui.noteSizes || {})[k] || d), 8, 72)])) },
     };
@@ -148,6 +150,7 @@
     li.querySelector('.title').textContent = task.title;
     if (task.done) li.querySelector('.meta').textContent = fmtDone(task.completedAt);
     if (task.image) { li.classList.add('has-pic'); li.append(pics.el(task.image), pics.closeBtn()); }
+    if (task.rem) { li.classList.add('reminder'); paintRem(li, task); }
     return li;
   }
 
@@ -156,10 +159,12 @@
     p.className = 'panel';
     p.dataset.list = list.id;
     p.innerHTML =
-      `<header class="panel-head"><h2 class="panel-name"></h2></header>` +
+      `<header class="panel-head"><h2 class="panel-name"></h2>` +
+        (list.kind === 'reminder' ? `<button class="sort-btn" type="button" aria-label="Sort by time left" title="Sort by time left">${ICON_SORT}</button>` : '') + `</header>` +
       `<div class="panel-body"><ul class="list"></ul></div>` +
-      `<form class="composer" autocomplete="off"><input type="text" maxlength="300" aria-label="New task"></form>`;
+      `<form class="composer" autocomplete="off"><input type="text" maxlength="300" aria-label="${list.kind === 'reminder' ? 'New reminder' : 'New task'}"></form>`;
     p.querySelector('.panel-name').textContent = list.name;
+    if (list.kind === 'reminder') { const w = document.createElement('div'); w.className = 'rem-wrap'; w.appendChild(remControls()); p.querySelector('.composer').appendChild(w); }
     fillPanel(p, list);
     return p;
   }
@@ -181,7 +186,7 @@
 
   // ===================== Rendering =====================
   function renderBoard(stagger) {
-    const panels = state.lists.map(panelEl);
+    const panels = boardLists().map(panelEl);
     board.replaceChildren(...panels, addTile());
     markCurrentPanel();
     renderChips();
@@ -197,7 +202,7 @@
   }
 
   function renderChips() {
-    const items = state.lists.map(l => {
+    const items = boardLists().map(l => {
       const c = document.createElement('button');
       c.type = 'button';
       c.className = 'chip' + (l.id === state.activeListId ? ' active' : '');
@@ -272,11 +277,12 @@
   }
 
   // ===================== Task actions =====================
-  function addTask(listId, title, image) {
+  function addTask(listId, title, image, rem) {
     const list = listById(listId);
     if (!list) return;
     const task = normalizeTask({ title });
     if (image) task.image = image;
+    if (list.kind === 'reminder') task.rem = rem || blankRem();
     list.tasks.push(task);
     save();
     const panel = panelFor(listId);
@@ -295,6 +301,13 @@
     if (!loc) return;
     const { list, task } = loc;
     const completing = !task.done;
+    if (completing && task.rem && task.rem.repeat && task.rem.date) {
+      rollRepeat(task);
+      save();
+      li.classList.add('checking');
+      setTimeout(() => { li.classList.remove('checking'); paintRem(li, task); jiggle(li, 'y', .5); checkAlerts(); }, ms(650));
+      return;
+    }
     li.classList.add('leaving', completing ? 'checking' : 'unchecking');
 
     // Commit data first so closing the window mid-animation can't lose the change.
@@ -334,7 +347,7 @@
   }
 
   // Inline editing for task titles and list names.
-  function editText(el, { onCommit, onDone, onEmpty, at }) {
+  function editText(el, { onCommit, onDone, onEmpty, at, keepIn }) {
     const original = el.textContent;
     el.classList.add('editing');
     try { el.contentEditable = 'plaintext-only'; } catch (e) { el.contentEditable = 'true'; }
@@ -348,7 +361,22 @@
       else if (e.key === 'Escape') { el.textContent = original; el.blur(); }
     };
     el.addEventListener('keydown', onKey);
-    el.addEventListener('blur', () => {
+    // keepIn: editing carries on while focus moves to other controls inside it (a reminder's options).
+    const onBlur = e => {
+      if (keepIn && e.relatedTarget && keepIn.contains(e.relatedTarget)) {
+        const out = ev => {
+          if (ev.relatedTarget && keepIn.contains(ev.relatedTarget) && ev.relatedTarget !== el) return;
+          keepIn.removeEventListener('focusout', out);
+          if (ev.relatedTarget === el) el.addEventListener('blur', onBlur, { once: true });
+          else finish();
+        };
+        keepIn.addEventListener('focusout', out);
+        return;
+      }
+      finish();
+    };
+    el.addEventListener('blur', onBlur, { once: true });
+    const finish = () => {
       el.removeEventListener('keydown', onKey);
       el.contentEditable = 'false';
       el.classList.remove('editing');
@@ -358,13 +386,40 @@
       else if (!text) el.textContent = original;
       else { el.textContent = text; if (text !== original) onCommit(text); }
       if (onDone) onDone();
-    }, { once: true });
+    };
   }
 
   function startTaskEdit(li, at) {
     if (li.classList.contains('leaving') || li.classList.contains('editing')) return;
     li.classList.add('editing');
     const title = li.querySelector('.title'), original = title.textContent;
+    // A reminder opens its options (date, time, repeat, alert) underneath while it's edited.
+    const remTask = (taskLoc(li.dataset.id) || {}).task;
+    let opts = null;
+    if (remTask && remTask.rem) {
+      ackRem(remTask);
+      opts = remControls(remTask.rem);
+      const from = li.offsetHeight;
+      li.appendChild(opts);
+      li.style.overflow = 'hidden';
+      li.animate([{ height: from + 'px' }, { height: li.offsetHeight + 'px' }], { duration: ms(320), easing: EASE_OUT })
+        .finished.then(() => { li.style.overflow = ''; }, () => {});
+      opts.animate([{ opacity: 0 }, { opacity: 1 }], { duration: ms(260), delay: ms(60), easing: EASE_OUT, fill: 'backwards' });
+    }
+    const closeOpts = () => {
+      if (!opts) return;
+      const loc = taskLoc(li.dataset.id);
+      if (loc && loc.task.rem) { setRem(loc.task, opts.readRem()); save(); }
+      const from = li.offsetHeight, o = opts;
+      o.remove();
+      if (loc) paintRem(li, loc.task);
+      const to = li.offsetHeight;
+      li.style.overflow = 'hidden';
+      li.animate([{ height: from + 'px' }, { height: to + 'px' }], { duration: ms(300), easing: EASE_OUT })
+        .finished.then(() => { li.style.overflow = ''; }, () => {});
+      opts = null;
+      checkAlerts();
+    };
     // Delete with the cursor at the end of the words removes the picture, as if it were next on the line.
     const onDel = e => {
       // Backspace on an empty task with no picture removes the task (Ctrl+Z brings it back).
@@ -386,7 +441,8 @@
     editText(title, {
       at,
       onCommit(text) { const loc = taskLoc(li.dataset.id); if (loc) { loc.task.title = text; save(); } },
-      onDone() { li.classList.remove('editing'); },
+      keepIn: opts ? li : null,
+      onDone() { li.classList.remove('editing'); closeOpts(); },
       // Left with no words and no picture: the task goes (Ctrl+Z brings it back, words and all).
       onEmpty() {
         const loc = taskLoc(li.dataset.id);
@@ -399,8 +455,8 @@
 
   // ===================== List actions =====================
   function addList() {
-    if (shell.dataset.page !== 'tasks') setPage('tasks');
-    const list = { id: uid(), name: 'New list', tasks: [] };
+    if (!BOARD_PAGES.includes(shell.dataset.page)) setPage('tasks');
+    const list = { id: uid(), name: 'New list', kind: boardKind, tasks: [] };
     state.lists.push(list);
     state.activeListId = list.id;
     save();
@@ -494,11 +550,47 @@
   }
 
   // ===================== Pages and navigation =====================
-  const PAGE_TITLES = { tasks: 'Tasks', notes: 'Notes', done: 'Completed', settings: 'Settings' };
+  const PAGE_TITLES = { tasks: 'Tasks', notes: 'Notes', reminders: 'Reminders', done: 'Completed', settings: 'Settings' };
+  // Tasks and Reminders share one board: it moves to whichever of the two is open and
+  // shows that page's lists.
+  const BOARD_PAGES = ['tasks', 'reminders'];
+  let boardKind = state.ui.page === 'reminders' ? 'reminder' : 'task';
+  function boardLists() { return state.lists.filter(l => l.kind === boardKind); }
+  // Put the shown lists in this order, leaving the other page's lists where they are.
+  function reorderLists(order) {
+    const slots = [], shown = [];
+    state.lists.forEach((l, i) => { if (order.includes(l.id)) { slots.push(i); shown.push(l); } });
+    shown.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+    slots.forEach((i, k) => { state.lists[i] = shown[k]; });
+  }
+  function showBoardFor(page, prevPage) {
+    const kind = page === 'reminders' ? 'reminder' : 'task';
+    const host = document.querySelector(`.page[data-page="${page}"]`);
+    if (kind === boardKind && board.parentNode === host) return;
+    // Leave a still copy behind so the old page doesn't empty out while the new one sweeps in.
+    if (prevPage && BOARD_PAGES.includes(prevPage) && board.parentNode) {
+      const copy = board.cloneNode(true);
+      copy.removeAttribute('id');
+      copy.querySelectorAll('[id]').forEach(el => el.removeAttribute('id'));
+      copy.classList.add('board-shadow');
+      board.parentNode.appendChild(copy);
+      setTimeout(() => copy.remove(), PAGE_SWEEP_MS + 80);
+    }
+    // Each page remembers its own current list (compact view).
+    if (boardKind === 'task') state.ui.activeTaskListId = state.activeListId; else state.activeReminderListId = state.activeListId;
+    boardKind = kind;
+    const want = kind === 'task' ? state.ui.activeTaskListId : state.activeReminderListId;
+    const lists = boardLists();
+    state.activeListId = lists.some(l => l.id === want) ? want : (lists[0] ? lists[0].id : null);
+    host.appendChild(board);
+    renderBoard(false);
+    readBoardPos();
+  }
   function setPage(name, { instant = false, from = null } = {}) {
     const prev = shell.dataset.page;
     if (!instant && prev === name) return;
     if (instant) shell.classList.add('no-transition');
+    if (BOARD_PAGES.includes(name)) showBoardFor(name, prev);
     shell.dataset.page = name;
     state.ui.page = name;
     navItems.forEach(b => b.classList.toggle('active', b.dataset.page === name));
@@ -655,19 +747,25 @@
   board.addEventListener('submit', e => {
     e.preventDefault();
     const form = e.target.closest('.composer');
-    const input = form.querySelector('input');
+    const input = form.querySelector(':scope > input');
     const title = input.value.replace(/\s+/g, ' ').trim();
     if (!title) return;
     input.value = '';
     form.classList.remove('has-text');
-    addTask(form.closest('.panel').dataset.list, title);
+    const opts = form.querySelector('.rem-opts');
+    const rem = opts ? opts.readRem() : null;
+    if (opts) opts.reset();
+    addTask(form.closest('.panel').dataset.list, title, null, rem);
+    checkAlerts();
   });
   board.addEventListener('input', e => {
     const form = e.target.closest('.composer');
-    if (form) form.classList.toggle('has-text', e.target.value.trim().length > 0);
+    if (form && e.target.matches('.composer > input')) form.classList.toggle('has-text', e.target.value.trim().length > 0);
   });
   board.addEventListener('click', e => {
     if (e.target.closest('#addPanel')) { addList(); return; }
+    const sortBtn = e.target.closest('.sort-btn');
+    if (sortBtn) { sortList(sortBtn.closest('.panel').dataset.list); return; }
     const name = e.target.closest('.panel-name');
     if (name) { if (!name.classList.contains('editing')) renameList(name.closest('.panel').dataset.list); return; }
     const li = e.target.closest('.task');
@@ -772,7 +870,7 @@
     } else {
       // An empty add-a-task box also counts as empty space: dragging from it moves the list
       // (a plain click still puts the cursor in it).
-      const emptyBox = e.target.matches('.composer input') && !e.target.value.trim();
+      const emptyBox = e.target.matches('.composer > input') && !e.target.value.trim();
       if (shell.classList.contains('narrow') || (!emptyBox && e.target.closest(NOT_PANEL_GRAB))) return;
       const panel = e.target.closest('.panel');
       if (!panel) return;
@@ -891,7 +989,8 @@
       springWarp(d, dt);
       autoScroll(d);
       // Over the bin: hold the slot where it is.
-      if (!bin.track(d.x, d.y)) { if (d.kind === 'panel') shiftPanels(d); else if (d.kind === 'note') shiftNoteTab(d); else if (d.kind === 'task') shiftTask(d); }
+      const toNav = d.kind === 'task' && convert.track(d.x, d.y);
+      if (!bin.track(d.x, d.y) && !toNav) { if (d.kind === 'panel') shiftPanels(d); else if (d.kind === 'note') shiftNoteTab(d); else if (d.kind === 'task') shiftTask(d); }
     }
     if (d.phase === 'return') {
       // Spring into the slot (home, or the new gap): soft, slightly bouncy, warp relaxing with it.
@@ -1046,6 +1145,8 @@
     quickClick = d.phase === 'press' && performance.now() - (d.t0 || 0) < CLICK_MAX_MS;
     if (d.phase === 'press') return;
     if (d.kind === 'note') { noteTabs.dataset.dragged = '1'; setTimeout(() => delete noteTabs.dataset.dragged, 0); }
+    if (d.kind === 'task' && d.phase === 'free' && convert.isOver(d.x, d.y)) { bin.hide(); convert.drop(d); return; }
+    convert.reset();
     if (d.phase === 'free' && bin.isOver(d.x, d.y)) { swallow(d); return; }
     bin.hide();
     // Either way it springs into its slot: home if it never popped (or never moved),
@@ -1071,7 +1172,7 @@
       if (order.join() !== d.before.join()) pushUndo({ kind: 'note', order: d.before });
     } else if (d.kind === 'panel') {
       const order = [...board.querySelectorAll('.panel')].map(p => p.dataset.list);
-      state.lists.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+      reorderLists(order);
       save();
       renderChips();
       if (order.join() !== d.before.join()) pushUndo({ kind: 'panel', order: d.before });
@@ -1120,6 +1221,7 @@
   function undoMove(entry) {
     if (entry.kind === 'delete') { restoreTask(entry); return; }
     if (entry.kind === 'image') { pics.restore(entry); return; }
+    if (entry.kind === 'convert') { convert.undo(entry); return; }
     if (entry.kind === 'deleteList') { restoreList(entry); return; }
     if (entry.kind === 'deleteNote') { notes.restore(entry); return; }
     if (entry.kind === 'deleteDone') { restoreDone(entry); return; }
@@ -1131,7 +1233,7 @@
       }, PANEL_SHIFT_MS, BOUNCE);
       moved.forEach(el => setTimeout(() => el.isConnected && jiggle(el, 'x'), ms(PANEL_SHIFT_MS * .45)));
       const order = listOrder();
-      state.lists.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+      reorderLists(order);
       save();
       renderChips();
       return;
@@ -1471,6 +1573,225 @@
         if (!raf) raf = requestAnimationFrame(step);
       },
     };
+  })();
+
+  // ===================== Reminders =====================
+  // Reminders are tasks with a `rem` record: { date: 'YYYY-MM-DD'|null, time: 'HH:MM'|'all'|null,
+  // repeat: 'daily'|'weekly'|'monthly'|null, alert: minutes before|null, ack: due time already seen }.
+  // They live in lists of kind 'reminder' and use the same board, drag, bin and undo as tasks.
+  const ICON_REPEAT = '<svg viewBox="0 0 24 24"><path d="M4.5 11.5a7.5 7.5 0 0 1 13-5l2 2"/><path d="M19.5 4v4.5H15"/><path d="M19.5 12.5a7.5 7.5 0 0 1-13 5l-2-2"/><path d="M4.5 20v-4.5H9"/></svg>';
+  const ICON_BELL = '<svg viewBox="0 0 24 24"><path d="M6.2 16.5v-5.3a5.8 5.8 0 0 1 11.6 0v5.3l1.7 1.8h-15z"/><path d="M10 20.6a2.1 2.1 0 0 0 4 0"/></svg>';
+  const ICON_SORT = '<svg viewBox="0 0 24 24"><circle cx="9.5" cy="12" r="6"/><path d="M9.5 9.2V12l1.8 1.2"/><path d="M19 6v12M16.6 15.6L19 18l2.4-2.4"/></svg>';
+  const REPEATS = [['daily', 'Daily'], ['weekly', 'Weekly'], ['monthly', 'Monthly']];
+  const ALERTS = [[5, '5 min'], [10, '10 min'], [15, '15 min'], [30, '30 min'], [60, '1 hour']];
+  const pad2 = n => String(n).padStart(2, '0');
+  const isoDay = d => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  const blankRem = () => ({ date: null, time: null, repeat: null, alert: null });
+  function dueAt(rem) {
+    if (!rem || !rem.date) return null;
+    const [y, m, d] = rem.date.split('-').map(Number);
+    const [hh, mm] = rem.time && rem.time !== 'all' ? rem.time.split(':').map(Number) : [0, 0];
+    return new Date(y, m - 1, d, hh, mm).getTime();
+  }
+  const isAlerting = t => !!(t && t.rem && !t.done && t.rem.alert != null && dueAt(t.rem) != null &&
+    Date.now() >= dueAt(t.rem) - t.rem.alert * 60000 && t.rem.ack !== dueAt(t.rem));
+  function dayLabel(iso) {
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    const [y, m, d] = iso.split('-').map(Number);
+    const day = new Date(y, m - 1, d);
+    const diff = Math.round((day - today) / 86400000);
+    if (diff === 0) return 'Today';
+    if (diff === 1) return 'Tomorrow';
+    if (diff === -1) return 'Yesterday';
+    return day.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', ...(day.getFullYear() !== today.getFullYear() ? { year: 'numeric' } : {}) });
+  }
+  // The line under a reminder's words: when, and small repeat / alert marks.
+  function paintRem(li, task) {
+    if (!li || !task.rem) return;
+    let meta = li.querySelector('.rem-meta');
+    if (!meta) { meta = document.createElement('span'); meta.className = 'rem-meta'; li.querySelector('.body').appendChild(meta); }
+    const r = task.rem, bits = [];
+    if (r.date) bits.push(esc(dayLabel(r.date)) + (r.time === 'all' ? ', all day' : r.time ? ', ' + r.time : ''));
+    if (r.repeat) bits.push(ICON_REPEAT);
+    if (r.alert != null) bits.push(ICON_BELL);
+    meta.innerHTML = bits.join('');
+    li.classList.toggle('alerting', isAlerting(task));
+  }
+  // Date · time · repeat (and how often) · alert (and how long before).
+  function remControls(rem) {
+    rem = rem || blankRem();
+    const row = document.createElement('div');
+    row.className = 'rem-opts';
+    let times = '<option value="">Time</option><option value="all">All day</option>';
+    for (let h = 0; h < 24; h++) for (let m = 0; m < 60; m += 15) times += `<option>${pad2(h)}:${pad2(m)}</option>`;
+    row.innerHTML =
+      `<button type="button" class="rem-pill rem-date">Date<input class="rem-date-in" type="date" tabindex="-1"></button>` +
+      `<select class="rem-pill rem-time" aria-label="Time">${times}</select>` +
+      `<button type="button" class="rem-tog rem-repeat" aria-label="Repeat">${ICON_REPEAT}</button>` +
+      `<select class="rem-pill rem-every" aria-label="Repeat every">${REPEATS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>` +
+      `<button type="button" class="rem-tog rem-alert" aria-label="Alert">${ICON_BELL}</button>` +
+      `<select class="rem-pill rem-before" aria-label="Alert before">${ALERTS.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select>`;
+    const date = row.querySelector('.rem-date'), dateIn = row.querySelector('.rem-date-in'), time = row.querySelector('.rem-time');
+    const showDate = () => { date.firstChild.textContent = dateIn.value ? dayLabel(dateIn.value) : 'Date'; date.classList.toggle('set', !!dateIn.value); };
+    const showTime = () => time.classList.toggle('set', !!time.value);
+    dateIn.value = rem.date || '';
+    time.value = rem.time && ![...time.options].some(o => o.value === rem.time) ? (time.add(new Option(rem.time, rem.time), 2), rem.time) : (rem.time || '');
+    row.classList.toggle('repeat-on', !!rem.repeat);
+    row.classList.toggle('alert-on', rem.alert != null);
+    row.querySelector('.rem-repeat').classList.toggle('on', !!rem.repeat);
+    row.querySelector('.rem-alert').classList.toggle('on', rem.alert != null);
+    if (rem.repeat) row.querySelector('.rem-every').value = rem.repeat;
+    if (rem.alert != null) row.querySelector('.rem-before').value = String(rem.alert);
+    showDate(); showTime();
+    date.addEventListener('click', () => { try { dateIn.showPicker(); } catch (e) { dateIn.focus(); } });
+    dateIn.addEventListener('change', showDate);
+    time.addEventListener('change', showTime);
+    row.addEventListener('click', e => {
+      const tog = e.target.closest('.rem-tog');
+      if (!tog) return;
+      const on = tog.classList.toggle('on');
+      row.classList.toggle(tog.classList.contains('rem-repeat') ? 'repeat-on' : 'alert-on', on);
+    });
+    row.readRem = () => {
+      const r = {
+        date: dateIn.value || null, time: time.value || null,
+        repeat: row.classList.contains('repeat-on') ? row.querySelector('.rem-every').value : null,
+        alert: row.classList.contains('alert-on') ? +row.querySelector('.rem-before').value : null,
+      };
+      if (!r.date && (r.time || r.repeat)) r.date = isoDay(new Date()); // a time or repeat with no date means today
+      return r;
+    };
+    row.reset = () => { dateIn.value = ''; time.value = ''; row.classList.remove('repeat-on', 'alert-on'); row.querySelectorAll('.rem-tog').forEach(b => b.classList.remove('on')); showDate(); showTime(); };
+    return row;
+  }
+  // Keep `ack` only while it still matches the same due time.
+  function setRem(task, r) {
+    const old = task.rem || {};
+    task.rem = { ...r };
+    if (old.ack != null && old.ack === dueAt(task.rem)) task.rem.ack = old.ack;
+  }
+  // A repeating reminder that's ticked off moves on to its next time instead of leaving.
+  function rollRepeat(task) {
+    const r = task.rem;
+    const [y, m, d] = r.date.split('-').map(Number);
+    let day = new Date(y, m - 1, d);
+    const step = () => {
+      if (r.repeat === 'daily') day.setDate(day.getDate() + 1);
+      else if (r.repeat === 'weekly') day.setDate(day.getDate() + 7);
+      else { const want = day.getDate(); day = new Date(day.getFullYear(), day.getMonth() + 1, 1); day.setDate(Math.min(want, new Date(day.getFullYear(), day.getMonth() + 1, 0).getDate())); }
+    };
+    do step(); while (dueAt({ ...r, date: isoDay(day) }) <= Date.now());
+    r.date = isoDay(day);
+    delete r.ack;
+  }
+  // Red dots: on each reminder whose alert time has come, and on the Reminders icon.
+  function checkAlerts() {
+    let any = false;
+    state.lists.forEach(l => l.tasks.forEach(t => {
+      const on = isAlerting(t);
+      if (on) any = true;
+      const li = board.querySelector(`.task[data-id="${CSS.escape(t.id)}"]`);
+      if (li && li.classList.contains('alerting') !== on) li.classList.toggle('alerting', on);
+    }));
+    document.querySelectorAll('.nav-item[data-page="reminders"], .tab[data-page="reminders"]').forEach(b => b.classList.toggle('alerting', any));
+  }
+  setInterval(checkAlerts, 15000);
+  // Opening a reminder that's alerting counts as seeing it.
+  function ackRem(task) {
+    if (isAlerting(task)) { task.rem.ack = dueAt(task.rem); save(); checkAlerts(); }
+  }
+  // Sort a list's reminders by time left (no date last).
+  function sortList(listId) {
+    const list = listById(listId), ul = ulFor(listId);
+    if (!list || !ul) return;
+    const before = [...ul.children].map(li => li.dataset.id);
+    const open = list.tasks.filter(t => !t.done);
+    const key = t => dueAt(t.rem) ?? Infinity;
+    const sorted = [...open].sort((a, b) => key(a) - key(b));
+    if (sorted.every((t, i) => t === open[i])) { ul.querySelectorAll('.task').forEach(li => jiggle(li, 'y', .3)); return; }
+    const lis = [...ul.children];
+    flip(lis, () => sorted.forEach(t => { const li = ul.querySelector(`.task[data-id="${CSS.escape(t.id)}"]`); if (li) ul.appendChild(li); }), FLIP_MS + 120, BOUNCE);
+    syncOrder([listId]);
+    pushUndo({ order: { [listId]: before }, task: null });
+  }
+
+  // ---- Moving a task to Reminders (or back) by dropping it on the sidebar icon.
+  const convert = (() => {
+    let near = null;
+    const targetPage = () => boardKind === 'task' ? 'reminders' : 'tasks';
+    const item = () => document.querySelector(`.nav-item[data-page="${targetPage()}"]`);
+    const centre = el => { const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; };
+    function track(x, y) {
+      const it = item();
+      if (!it || shell.classList.contains('narrow')) return false;
+      const c = centre(it), dist = Math.hypot(x - c.x, y - c.y);
+      const k = clamp(1 - (dist - 30) / 170, 0, 1);
+      const over = dist < 46;
+      if (it !== near) { reset(); near = it; }
+      it.classList.toggle('drop-near', k > 0);
+      shell.classList.toggle('nav-drop', k > 0);
+      it.classList.toggle('drop-over', over);
+      it.firstElementChild.style.transform = k > 0 ? `scale(${(1 + k * .55).toFixed(3)})` : '';
+      return over;
+    }
+    function reset() {
+      if (!near) return;
+      near.classList.remove('drop-near', 'drop-over');
+      shell.classList.remove('nav-drop');
+      near.firstElementChild.style.transform = '';
+      near = null;
+    }
+    const isOver = (x, y) => { const it = item(); return !!it && !shell.classList.contains('narrow') && Math.hypot(x - centre(it).x, y - centre(it).y) < 46; };
+    // The dragged copy shrinks into the icon; the icon gives a little bounce.
+    function drop(d) {
+      const it = item(), toKind = boardKind === 'task' ? 'reminder' : 'task';
+      landing = true;
+      cancelAnimationFrame(d.raf);
+      reset();
+      const c = centre(it);
+      d.ghost.getAnimations().forEach(a => a.cancel());
+      d.ghost.style.filter = '';
+      const cx = d.px + d.w / 2, cy = d.py + d.h / 2;
+      d.ghost.animate([
+        { transform: `translate(${d.px}px, ${d.py}px) scale(1)`, opacity: 1 },
+        { transform: `translate(${d.px + (c.x - cx)}px, ${d.py + (c.y - cy)}px) scale(.08)`, opacity: 0 },
+      ], { duration: ms(420), easing: 'cubic-bezier(.55,0,.75,.4)', fill: 'forwards' }).finished.then(() => {
+        d.ghost.remove();
+        landing = false;
+        it.firstElementChild.animate([{ transform: 'scale(1.35)' }, { transform: 'scale(.92)', offset: .5 }, { transform: 'scale(1)' }], { duration: ms(420), easing: EASE_OUT });
+      }, () => { d.ghost.remove(); landing = false; });
+      const loc = taskLoc(d.el.dataset.id);
+      if (loc) {
+        const { list, task } = loc, index = list.tasks.indexOf(task);
+        const name = toKind === 'reminder' ? 'Converted tasks' : 'Converted reminders';
+        let target = state.lists.find(l => l.kind === toKind && l.name === name), created = false;
+        if (!target) { target = { id: uid(), name, kind: toKind, tasks: [] }; state.lists.push(target); created = true; }
+        const oldRem = task.rem;
+        list.tasks.splice(index, 1);
+        if (toKind === 'reminder') task.rem = blankRem(); else delete task.rem;
+        target.tasks.push(task);
+        save();
+        pushUndo({ kind: 'convert', taskId: task.id, fromListId: list.id, index, rem: oldRem, toListId: target.id, created });
+      }
+      const placeholder = d.el;
+      collapse(placeholder, { hidden: true }).then(() => { placeholder.remove(); updateMeta(); });
+      checkAlerts();
+    }
+    function undo(entry) {
+      const to = listById(entry.toListId), from = listById(entry.fromListId);
+      const task = to && to.tasks.find(t => t.id === entry.taskId);
+      if (!task || !from) return;
+      to.tasks.splice(to.tasks.indexOf(task), 1);
+      if (entry.created && !to.tasks.length) state.lists.splice(state.lists.indexOf(to), 1);
+      if (entry.rem) task.rem = entry.rem; else delete task.rem;
+      from.tasks.splice(Math.min(entry.index, from.tasks.length), 0, task);
+      save();
+      renderBoard(false);
+      const li = board.querySelector(`.task[data-id="${CSS.escape(task.id)}"]`);
+      if (li) { animateIn(li); glowRestored(li); }
+      checkAlerts();
+    }
+    return { track, reset, isOver, drop, undo };
   })();
 
   // ===================== Task pictures =====================
@@ -2619,7 +2940,9 @@
   // ===================== Boot =====================
   zoom.init();
   applyWidth();
+  if (boardKind === 'reminder') $('remindersPage').appendChild(board);
   renderBoard(true);
+  checkAlerts();
   renderNotes();
   shell.classList.toggle('tall', innerHeight > innerWidth);
   readBoardPos();

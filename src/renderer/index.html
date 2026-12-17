@@ -37,6 +37,10 @@
         <svg viewBox="0 0 24 24"><path d="M6.5 3.5h8l4 4v11a2 2 0 0 1-2 2h-10a2 2 0 0 1-2-2v-13a2 2 0 0 1 2-2z"/><path d="M8.5 11.5h7M8.5 15h5"/></svg>
         <span class="tip">Notes</span>
       </button>
+      <button class="nav-item" type="button" data-page="reminders" aria-label="Reminders">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="13" r="7.5"/><path d="M12 9.3V13l2.6 1.6M4.6 5.2l2.2-1.9M19.4 5.2l-2.2-1.9"/></svg>
+        <span class="tip">Reminders</span>
+      </button>
       <button class="nav-item" type="button" data-page="done" aria-label="Completed">
         <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 12.3l2.5 2.5 4.6-5"/></svg>
         <span class="tip">Completed</span>
@@ -70,6 +74,7 @@
     <nav class="tabs narrow-only" role="tablist">
       <button class="tab" type="button" role="tab" data-page="tasks">Tasks</button>
       <button class="tab" type="button" role="tab" data-page="notes">Notes</button>
+      <button class="tab" type="button" role="tab" data-page="reminders">Reminders</button>
       <button class="tab" type="button" role="tab" data-page="done">Completed</button>
       <button class="tab" type="button" role="tab" data-page="settings">Settings</button>
       <div class="tab-indicator" id="tabIndicator"></div>
@@ -121,6 +126,7 @@
           </div>
         </div>
       </section>
+      <section class="page" data-page="reminders" id="remindersPage"></section>
       <section class="page" data-page="done" id="donePage">
         <div class="done-wrap" id="doneWrap"></div>
         <div class="empty" id="doneEmpty">
