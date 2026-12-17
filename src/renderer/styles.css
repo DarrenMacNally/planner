@@ -664,3 +664,11 @@ h1 > .wipe-out { -webkit-mask-image: linear-gradient(90deg, transparent 33%, #00
 .picker.cal .cal-days button { height: 30px; padding: 0; font-variant-numeric: tabular-nums; }
 .picker.cal .cal-days button.today { color: var(--accent); font-weight: 700; }
 .picker.cal .cal-days button.sel { background: var(--accent); color: #fff; font-weight: 650; }
+
+/* Repeat shows once there's a date or time; how often only with a date; alert only with a time */
+.rem-opts .rem-repeat, .rem-opts .rem-alert { display: none; }
+.rem-opts.can-repeat .rem-repeat, .rem-opts.can-alert .rem-alert { display: grid; animation: rem-pop .3s var(--ease-out); }
+.rem-opts.repeat-on:not(.can-every) .rem-every { display: none; }
+.cal-foot { display: flex; justify-content: flex-end; padding-top: 6px; }
+.picker.cal .cal-clear { padding: 5px 10px; font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.picker.cal .cal-clear:hover { color: var(--danger); }

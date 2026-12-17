@@ -304,7 +304,7 @@
     if (!loc) return;
     const { list, task } = loc;
     const completing = !task.done;
-    if (completing && task.rem && task.rem.repeat && task.rem.date) {
+    if (completing && task.rem && task.rem.repeat && (task.rem.date || task.rem.time)) {
       rollRepeat(task);
       save();
       li.classList.add('checking');
@@ -1625,7 +1625,14 @@
   const isoDay = d => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
   const blankRem = () => ({ date: null, time: null, repeat: null, alert: null });
   function dueAt(rem) {
-    if (!rem || !rem.date) return null;
+    if (!rem) return null;
+    if (!rem.date) {
+      // Time only, repeating daily: today's time (tomorrow's once today's is ticked off).
+      if (!rem.time || rem.repeat !== 'daily') return null;
+      const day = new Date(); day.setHours(0, 0, 0, 0);
+      if (rem.doneDay && rem.doneDay >= isoDay(day)) day.setDate(day.getDate() + 1);
+      return dueAt({ ...rem, date: isoDay(day) });
+    }
     const [y, m, d] = rem.date.split('-').map(Number);
     const [hh, mm] = rem.time && rem.time !== 'all' ? rem.time.split(':').map(Number) : [0, 0];
     return new Date(y, m - 1, d, hh, mm).getTime();
@@ -1649,6 +1656,7 @@
     if (!meta) { meta = document.createElement('span'); meta.className = 'rem-meta'; li.querySelector('.body').appendChild(meta); }
     const r = task.rem, bits = [];
     if (r.date) bits.push(esc(dayLabel(r.date)) + (r.time === 'all' ? ', all day' : r.time ? ', ' + r.time : ''));
+    else if (r.time) bits.push(r.time === 'all' ? 'All day' : r.time);
     if (r.repeat) bits.push(ICON_REPEAT);
     if (r.alert != null) bits.push(ICON_BELL);
     meta.innerHTML = bits.join('');
@@ -1691,6 +1699,8 @@
     addEventListener('pointerdown', e => { if (pop && !pop.contains(e.target) && !anchor.contains(e.target)) close(); }, true);
     addEventListener('keydown', e => { if (pop && e.key === 'Escape') { e.stopPropagation(); close(); } }, true);
     addEventListener('resize', close);
+    addEventListener('blur', close);
+    document.addEventListener('focusout', e => { if (pop && anchor && e.target === anchor && !e.relatedTarget) setTimeout(() => { if (pop && !anchor.matches(':focus-within') && !document.hasFocus()) close(); }, 0); }, true);
     document.addEventListener('scroll', e => { if (pop && !pop.contains(e.target)) close(); }, true);
     // A list of choices; the chosen one is marked.
     function menu(a, items, value, pick, near) {
@@ -1727,12 +1737,14 @@
             `<span>${view.toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })}</span>` +
             `<button type="button" class="cal-nav" data-step="1"><svg viewBox="0 0 24 24"><path d="M9.5 6.5L15 12l-5.5 5.5"/></svg></button></div>` +
             `<div class="cal-week">${['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'].map(d => `<span>${d}</span>`).join('')}</div>` +
-            `<div class="cal-days">${cells}</div>`;
+            `<div class="cal-days">${cells}</div>` +
+            (value ? `<div class="cal-foot"><button type="button" class="cal-clear">Clear</button></div>` : '');
           if (dir) p.querySelector('.cal-days').animate([{ opacity: 0, transform: `translateX(${dir * 12}px)` }, { opacity: 1, transform: 'none' }], { duration: ms(240), easing: EASE_OUT });
         };
         p.addEventListener('click', e => {
           const nav = e.target.closest('.cal-nav');
           if (nav) { view = new Date(view.getFullYear(), view.getMonth() + +nav.dataset.step, 1); draw(+nav.dataset.step); return; }
+          if (e.target.closest('.cal-clear')) { pick(null); close(); return; }
           const day = e.target.closest('[data-day]');
           if (day) { pick(day.dataset.day === value ? null : day.dataset.day); close(); }
         });
@@ -1759,6 +1771,14 @@
     const TIMES = [['', 'No time'], ['all', 'All day']];
     for (let h = 0; h < 24; h++) for (let m = 0; m < 60; m += 15) TIMES.push([`${pad2(h)}:${pad2(m)}`, `${pad2(h)}:${pad2(m)}`]);
     const paint = () => {
+      // Repeat needs a date or a time; how often needs a date (a time alone repeats daily).
+      // An alert needs a time (or All day).
+      if (!v.date && !v.time) v.repeat = null;
+      if (!v.date && v.repeat) { v.repeat = 'daily'; every = 'daily'; }
+      if (!v.time) v.alert = null;
+      row.classList.toggle('can-repeat', !!(v.date || v.time));
+      row.classList.toggle('can-every', !!v.date);
+      row.classList.toggle('can-alert', !!v.time);
       $r('.rem-date').textContent = v.date ? dayLabel(v.date) : 'Date';
       $r('.rem-date').classList.toggle('set', !!v.date);
       $r('.rem-time').textContent = v.time === 'all' ? 'All day' : v.time || 'Time';
@@ -1786,7 +1806,8 @@
     paint();
     row.readRem = () => {
       const r = { date: v.date || null, time: v.time || null, repeat: v.repeat || null, alert: v.alert != null ? v.alert : null };
-      if (!r.date && (r.time || r.repeat)) r.date = isoDay(new Date()); // a time or repeat with no date means today
+      if (!r.date && r.time && !r.repeat) r.date = isoDay(new Date()); // a one-off time with no date means today
+      if (v.doneDay && !r.date) r.doneDay = v.doneDay;
       return r;
     };
     row.reset = () => { v = blankRem(); picker.close(); paint(); };
@@ -1801,6 +1822,7 @@
   // A repeating reminder that's ticked off moves on to its next time instead of leaving.
   function rollRepeat(task) {
     const r = task.rem;
+    if (!r.date) { r.doneDay = isoDay(new Date()); delete r.ack; return; }
     const [y, m, d] = r.date.split('-').map(Number);
     let day = new Date(y, m - 1, d);
     const step = () => {
