@@ -400,7 +400,6 @@
     const remTask = (taskLoc(li.dataset.id) || {}).task;
     let opts = null;
     if (remTask && remTask.rem) {
-      ackRem(remTask);
       opts = remControls(remTask.rem);
       const from = li.offsetHeight;
       li.appendChild(opts);
@@ -1823,7 +1822,15 @@
         }
         v.repeat = v.repeat ? null : every; paint();
       }
-      else if (b.classList.contains('rem-alert')) { v.alert = v.alert != null ? null : before; picker.close(); paint(); }
+      else if (b.classList.contains('rem-alert')) {
+        v.alert = v.alert != null ? null : before; picker.close(); paint();
+        // Just the bell swings, as if it's ringing.
+        b.firstElementChild.animate([
+          { transform: 'rotate(0)' }, { transform: 'rotate(16deg)', offset: .15 }, { transform: 'rotate(-13deg)', offset: .32 },
+          { transform: 'rotate(9deg)', offset: .5 }, { transform: 'rotate(-5deg)', offset: .68 }, { transform: 'rotate(2deg)', offset: .84 },
+          { transform: 'rotate(0)' }
+        ], { duration: 650, easing: 'ease-out' });
+      }
     });
     paint();
     row.readRem = () => {
@@ -1868,10 +1875,6 @@
     document.querySelectorAll('.nav-item[data-page="reminders"], .tab[data-page="reminders"]').forEach(b => b.classList.toggle('alerting', any));
   }
   setInterval(checkAlerts, 15000);
-  // Opening a reminder that's alerting counts as seeing it.
-  function ackRem(task) {
-    if (isAlerting(task)) { task.rem.ack = dueAt(task.rem); save(); checkAlerts(); }
-  }
   // Sort a list's reminders by time left (no date last).
   function sortList(listId) {
     const list = listById(listId), ul = ulFor(listId);
