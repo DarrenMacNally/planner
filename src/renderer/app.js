@@ -1808,8 +1808,17 @@
       else if (b.classList.contains('rem-repeat')) {
         picker.close();
         if (!v.date && v.time) { // can't be turned off: a time alone must repeat
-          b.classList.remove('deny'); void b.offsetWidth; b.classList.add('deny');
-          b.addEventListener('animationend', () => b.classList.remove('deny'), { once: true });
+          // Played on top of the button's own style, so it eases back to blue without replaying its pop-in.
+          const red = 'var(--danger)', tint = 'color-mix(in srgb, var(--danger) 14%, transparent)';
+          if (b._deny) b._deny.cancel();
+          b._deny = b.animate([
+            { color: red, background: tint, transform: 'none', offset: 0 },
+            { color: red, background: tint, transform: 'translateX(-3px) rotate(-7deg)', offset: .12 },
+            { color: red, background: tint, transform: 'translateX(3px) rotate(6deg)', offset: .26 },
+            { color: red, background: tint, transform: 'translateX(-2px) rotate(-4deg)', offset: .4 },
+            { color: red, background: tint, transform: 'translateX(1px) rotate(2deg)', offset: .54 },
+            { color: red, background: tint, transform: 'none', offset: .64 }
+          ], { duration: 700, easing: 'ease-out' });
           return;
         }
         v.repeat = v.repeat ? null : every; paint();
@@ -2741,7 +2750,17 @@
   }
   noteEditor.addEventListener('keydown', e => {
     const r = selRange(), pre = r && upTo(r.startContainer, 'pre');
-    if (!pre) return;
+    if (!pre) {
+      // Tab stays in the note: in a bullet list it nests the item (Shift+Tab brings it back),
+      // anywhere else it indents at the caret.
+      if (e.key !== 'Tab' || e.ctrlKey || e.metaKey || e.altKey) return;
+      e.preventDefault();
+      if (r && upTo(r.startContainer, 'li')) {
+        document.execCommand(e.shiftKey ? 'outdent' : 'indent');
+        noteChanged();
+      } else if (!e.shiftKey) document.execCommand('insertText', false, '\u00a0\u00a0\u00a0\u00a0');
+      return;
+    }
     if (e.key === 'Tab') { e.preventDefault(); insertInCode('    '); }
     else if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
       e.preventDefault();
