@@ -678,3 +678,14 @@ h1 > .wipe-out { -webkit-mask-image: linear-gradient(90deg, transparent 33%, #00
 .note-editor ul ul { list-style-type: disc; margin: 0; }
 
 .rem-alert svg { transform-origin: 50% 12%; }
+
+/* Poppable dot on a reminder: swells as the mouse nears, pops on click */
+.task.alerting::after { transition: transform .22s var(--ease-out); }
+.task.alerting.dot-near::after { transform: scale(1.5); cursor: pointer; }
+.task.alerting.dot-near { cursor: pointer; }
+.task.alerting.dot-pop::after { animation: dot-pop .38s var(--ease-out) forwards; }
+@keyframes dot-pop {
+  0% { transform: scale(1.5); opacity: 1; }
+  35% { transform: scale(2.1); opacity: .9; }
+  100% { transform: scale(2.6); opacity: 0; }
+}

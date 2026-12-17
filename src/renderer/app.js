@@ -1875,6 +1875,34 @@
     document.querySelectorAll('.nav-item[data-page="reminders"], .tab[data-page="reminders"]').forEach(b => b.classList.toggle('alerting', any));
   }
   setInterval(checkAlerts, 15000);
+  // A reminder's red dot can be popped: it swells as the mouse nears it, and a click pops it away.
+  const DOT_REACH = 20;
+  const dotHit = (li, x, y) => {
+    const r = li.getBoundingClientRect(); // the dot sits 7px in from the top right corner, 8px wide
+    return Math.hypot(x - (r.right - 11), y - (r.top + 11)) <= DOT_REACH;
+  };
+  let dotNear = null;
+  addEventListener('pointermove', e => {
+    let hit = null;
+    if (!pdrag) for (const li of board.querySelectorAll('.task.alerting:not(.dot-pop)')) if (dotHit(li, e.clientX, e.clientY)) { hit = li; break; }
+    if (hit === dotNear) return;
+    if (dotNear) dotNear.classList.remove('dot-near');
+    dotNear = hit;
+    if (hit) hit.classList.add('dot-near');
+  }, { passive: true });
+  board.addEventListener('pointerdown', e => {
+    const li = e.target.closest && e.target.closest('.task.alerting:not(.dot-pop)');
+    if (!li || e.button !== 0 || !dotHit(li, e.clientX, e.clientY)) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    addEventListener('click', ev => { ev.stopPropagation(); ev.preventDefault(); }, { capture: true, once: true });
+    const loc = taskLoc(li.dataset.id);
+    if (!loc || !loc.task.rem) return;
+    loc.task.rem.ack = dueAt(loc.task.rem);
+    save();
+    li.classList.remove('dot-near'); if (dotNear === li) dotNear = null;
+    li.classList.add('dot-pop');
+    setTimeout(() => { li.classList.remove('dot-pop'); checkAlerts(); }, ms(380));
+  }, true);
   // Sort a list's reminders by time left (no date last).
   function sortList(listId) {
     const list = listById(listId), ul = ulFor(listId);
