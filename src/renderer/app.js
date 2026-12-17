@@ -1881,6 +1881,23 @@
     const r = li.getBoundingClientRect(); // the dot sits 7px in from the top right corner, 8px wide
     return Math.hypot(x - (r.right - 11), y - (r.top + 11)) <= DOT_REACH;
   };
+  // Burst a popped dot into a few tiny droplets that fly out and fall away.
+  function splat(x, y) {
+    if (reducedMotion) return;
+    const n = 9, colour = getComputedStyle(document.documentElement).getPropertyValue('--danger');
+    for (let i = 0; i < n; i++) {
+      const d = document.createElement('div'), size = 2 + Math.random() * 2.2;
+      const ang = (i / n) * Math.PI * 2 + (Math.random() - .5) * .6, dist = 9 + Math.random() * 9;
+      const dx = Math.cos(ang) * dist, dy = Math.sin(ang) * dist;
+      d.style.cssText = `position:fixed;left:${x - size / 2}px;top:${y - size / 2}px;width:${size}px;height:${size}px;border-radius:50%;background:${colour};pointer-events:none;z-index:200`;
+      document.body.appendChild(d);
+      d.animate([
+        { transform: 'translate(0,0) scale(1.4)', opacity: 1 },
+        { transform: `translate(${dx * .8}px,${dy * .8}px) scale(1)`, opacity: 1, offset: .45 },
+        { transform: `translate(${dx}px,${dy + 5}px) scale(.4)`, opacity: 0 }
+      ], { duration: 340 + Math.random() * 80, easing: 'cubic-bezier(.2,.7,.3,1)' }).finished.then(() => d.remove(), () => d.remove());
+    }
+  }
   let dotNear = null;
   addEventListener('pointermove', e => {
     let hit = null;
@@ -1901,7 +1918,9 @@
     save();
     li.classList.remove('dot-near'); if (dotNear === li) dotNear = null;
     li.classList.add('dot-pop');
-    setTimeout(() => { li.classList.remove('dot-pop'); checkAlerts(); }, ms(380));
+    const r = li.getBoundingClientRect();
+    setTimeout(() => splat(r.right - 11, r.top + 11), ms(80));
+    setTimeout(() => { li.classList.remove('dot-pop'); checkAlerts(); }, ms(120));
   }, true);
   // Sort a list's reminders by time left (no date last).
   function sortList(listId) {
