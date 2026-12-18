@@ -2,7 +2,7 @@ name: Build and release
 
 on:
   push:
-    branches: [main]
+    branches: [main, next]
   pull_request:
 
 permissions:
@@ -18,28 +18,29 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: xvfb-run -a npm run e2e
+      - run: xvfb-run -a npm run e2e:sync
 
-  windows:
+  # A push to main whose package.json version has no finished release yet publishes
+  # release vX.Y.Z, which installed apps update from. The release is made as a draft
+  # first, filled with the Windows and Mac installers, then published, so apps never
+  # see a half-uploaded release. Other pushes (next, pull requests) only build, and the
+  # installers can be downloaded from the run's page to try before releasing.
+  prepare:
     needs: test
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.rel.outputs.tag }}
+      publish: ${{ steps.rel.outputs.publish }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: npm }
-      - run: npm ci
-      # A push to main whose package.json version has no finished release yet
-      # publishes release vX.Y.Z, which installed apps update from. The release
-      # is made as a draft first, filled with the installer, then published, so
-      # apps never see a half-uploaded release. Other pushes only build.
       - name: Prepare release
         id: rel
-        shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           v=$(node -p "require('./package.json').version")
           echo "tag=v$v" >> "$GITHUB_OUTPUT"
-          if [ "${{ github.event_name }}" != "push" ]; then
+          if [ "${{ github.event_name }}" != "push" ] || [ "${{ github.ref }}" != "refs/heads/main" ]; then
             echo "publish=never" >> "$GITHUB_OUTPUT"; exit 0
           fi
           if gh release view "v$v" --json assets -q '.assets[].name' 2>/dev/null | grep -qx latest.yml; then
@@ -51,18 +52,51 @@ jobs:
             gh release create "v$v" --target "$GITHUB_SHA" --title "Planner $v" --notes "Planner $v" --draft
           fi
           echo "publish=always" >> "$GITHUB_OUTPUT"; echo "Publishing v$v"
+
+  windows:
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
       - name: Build installer
-        run: npx electron-builder --win --publish ${{ steps.rel.outputs.publish }}
+        run: npx electron-builder --win --publish ${{ needs.prepare.outputs.publish }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - name: Publish release
-        if: steps.rel.outputs.publish == 'always'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release edit "${{ steps.rel.outputs.tag }}" --draft=false --latest
       - uses: actions/upload-artifact@v4
         with:
-          name: Planner-installer
+          name: Planner-windows
           path: dist/*.exe
           retention-days: 14
+
+  mac:
+    needs: prepare
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      # Unsigned (no Apple Developer ID): ad-hoc signed so it runs on Apple Silicon.
+      - name: Build app
+        run: npx electron-builder --mac --publish ${{ needs.prepare.outputs.publish }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Planner-mac
+          path: dist/*.dmg
+          retention-days: 14
+
+  publish:
+    needs: [prepare, windows, mac]
+    if: needs.prepare.outputs.publish == 'always'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit "${{ needs.prepare.outputs.tag }}" --repo "$GITHUB_REPOSITORY" --draft=false --latest

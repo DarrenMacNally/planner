@@ -14,7 +14,9 @@
     "release": "electron-builder --win --publish always",
     "e2e": "node test/e2e/app.e2e.js",
     "preview": "node scripts/build-preview.js",
-    "e2e:columns": "node test/e2e/columns.e2e.js"
+    "e2e:columns": "node test/e2e/columns.e2e.js",
+    "dist:mac": "electron-builder --mac",
+    "e2e:sync": "node test/e2e/sync.e2e.js"
   },
   "build": {
     "appId": "com.darrenmacnally.planner",
@@ -32,9 +34,24 @@
       "icon": "build/icon.png"
     },
     "mac": {
-      "target": "dmg",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
       "icon": "build/icon.png",
-      "category": "public.app-category.productivity"
+      "category": "public.app-category.productivity",
+      "identity": "-",
+      "hardenedRuntime": false
     },
     "nsis": {
       "oneClick": true,
@@ -49,7 +66,10 @@
         "repo": "planner",
         "releaseType": "draft"
       }
-    ]
+    ],
+    "dmg": {
+      "artifactName": "Planner-${version}-mac.${ext}"
+    }
   },
   "devDependencies": {
     "electron": "^45.7.0",

@@ -93,8 +93,8 @@
       subtasks: Array.isArray(t.subtasks) ? t.subtasks : [],
     };
   }
-  function loadState() {
-    const s = storage.load() || {};
+  function loadState(from) {
+    const s = (from === undefined ? storage.load() : from) || {};
     const lists = Array.isArray(s.lists) ? s.lists : [{ id: uid(), name: 'Tasks', tasks: [] }];
     lists.forEach(l => { l.id = l.id || uid(); l.name = String(l.name || 'Untitled list'); l.kind = l.kind === 'reminder' ? 'reminder' : 'task'; l.tasks = (l.tasks || []).map(normalizeTask); });
     if (!lists.some(l => l.kind === 'reminder')) lists.push({ id: uid(), name: 'Reminders', kind: 'reminder', tasks: [] });
@@ -117,7 +117,8 @@
   }
 
   const state = loadState();
-  const save = () => { storage.save(state); schedulePrune(); scheduleAutoLists(); };
+  const save = () => { incoming = null; storage.save(state); schedulePrune(); scheduleAutoLists(); };
+  let incoming = null; // changes from another computer, waiting for a quiet moment to show
   let autoTimer = 0;
   function scheduleAutoLists() { clearTimeout(autoTimer); autoTimer = setTimeout(() => autoLists(), 700); }
   function schedulePrune() { setTimeout(() => pics.prune(), 0); }
@@ -3101,17 +3102,19 @@
     let resetTimer = 0;
     desktop.onUpdateStatus(s => {
       clearTimeout(resetTimer);
-      if (updateReady && s.status !== 'ready') return;
+      if (updateReady && s.status !== 'ready' && s.status !== 'available') return;
       if (s.status === 'checking') setCheck('Checking…', { disabled: true });
       else if (s.status === 'downloading') setCheck('Downloading…', { disabled: true });
       else if (s.status === 'ready') { updateReady = true; setCheck('Restart to update', { ready: true }); }
+      else if (s.status === 'available') { updateReady = 'download'; setCheck('Download update', { ready: true }); }
       else {
         setCheck(s.status === 'current' ? 'Up to date' : 'Couldn’t check', { disabled: true });
         resetTimer = setTimeout(() => setCheck(CHECK_LABEL), 2500);
       }
     });
     checkBtn.addEventListener('click', () => {
-      if (updateReady) { setCheck('Restarting…', { disabled: true }); desktop.installUpdate(); }
+      if (updateReady === 'download') desktop.installUpdate();
+      else if (updateReady) { setCheck('Restarting…', { disabled: true }); desktop.installUpdate(); }
       else desktop.checkForUpdates();
     });
   } else {
@@ -3119,6 +3122,39 @@
     checkBtn.addEventListener('click', () => {
       setCheck('Desktop app only', { disabled: true });
       setTimeout(() => setCheck(CHECK_LABEL), 2000);
+    });
+  }
+
+  // ===================== Settings: data folder =====================
+  // Where tasks are kept. Pick a folder every computer can reach (a NAS share or a
+  // cloud-synced folder) and they all work on the same tasks. The arrow goes back to
+  // this computer only. Faded = the folder can't be reached right now; changes are kept
+  // here and merged in when it's back.
+  const folderBtn = $('folderBtn'), folderReset = $('folderReset');
+  function showFolder({ folder, status }) {
+    folderBtn.textContent = folder ? folder.split(/[\\/]/).filter(Boolean).pop() || folder : 'This computer';
+    folderBtn.title = folder || '';
+    folderBtn.classList.toggle('offline', !!folder && status !== 'ok');
+    folderReset.hidden = !folder;
+  }
+  if (desktop && desktop.dataFolder) {
+    const refresh = () => desktop.dataFolder().then(showFolder);
+    refresh();
+    setInterval(() => { if (shell.dataset.page === 'settings') refresh(); }, 3000);
+    folderBtn.addEventListener('click', async () => {
+      folderBtn.disabled = true;
+      try { showFolder(await desktop.chooseDataFolder(false)); } finally { folderBtn.disabled = false; }
+    });
+    folderReset.addEventListener('click', async () => {
+      folderReset.animate([{ transform: 'rotate(0)' }, { transform: 'rotate(-360deg)' }], { duration: ms(520), easing: EASE_OUT });
+      showFolder(await desktop.chooseDataFolder(true));
+    });
+  } else {
+    showFolder({ folder: null });
+    folderBtn.addEventListener('click', () => {
+      const was = folderBtn.textContent;
+      folderBtn.textContent = 'Desktop app only'; folderBtn.disabled = true;
+      setTimeout(() => { folderBtn.textContent = was; folderBtn.disabled = false; }, 2000);
     });
   }
 
@@ -3199,6 +3235,7 @@
     st.textContent = ['light', 'dark'].map(m => `:root[data-theme="${m}"]{` +
       Object.entries(state.palette[m]).map(([k, v]) => `--${k}:${v};`).join('') + '}').join('');
   }
+  const paletteRefresh = [];
   document.querySelectorAll('[data-theme-edit]').forEach(box => {
     const mode = box.dataset.themeEdit;
     const inner = document.createElement('div');
@@ -3237,6 +3274,7 @@
       setTimeout(markChanged, ms(380));
     });
     markChanged();
+    paletteRefresh.push(() => { shows.forEach(f => f()); markChanged(); });
     head.addEventListener('click', () => {
       const open = box.classList.toggle('open');
       head.setAttribute('aria-expanded', open);
@@ -3272,6 +3310,42 @@
     }, { passive: false });
     return { init() { if (shown !== 1) apply(shown); } };
   })();
+
+  // ===================== Changes from other computers =====================
+  // With a shared data folder (Settings > Data), another computer's changes arrive here,
+  // already merged with this one's. They're shown once nothing is being dragged or typed.
+  function busy() {
+    const a = document.activeElement;
+    if (pdrag || settling || landing || winAnim) return true;
+    return !!a && (a.isContentEditable || ((a.tagName === 'INPUT' || a.tagName === 'TEXTAREA') && a.value !== ''));
+  }
+  function showIncoming() {
+    if (!incoming) return;
+    if (busy()) { setTimeout(showIncoming, 400); return; }
+    const { data, shown } = incoming;
+    incoming = null;
+    const fresh = loadState(data);
+    for (const k of Object.keys(state)) delete state[k];
+    Object.assign(state, fresh);
+    undoStack.length = 0; // what Ctrl+Z would undo may no longer be there
+    if (state.theme) root.dataset.theme = state.theme;
+    applyPalette(); paletteRefresh.forEach(f => f());
+    applyPanelWidth(); widthInput.value = state.ui.panelWidth;
+    applyNoteSizes(); document.querySelectorAll('[data-note-size]').forEach(i => { i.value = state.ui.noteSizes[i.dataset.noteSize]; });
+    const lists = boardLists();
+    if (!lists.some(l => l.id === state.activeListId)) state.activeListId = lists[0] ? lists[0].id : null;
+    renderBoard(false);
+    readBoardPos();
+    renderNotes();
+    if (shell.dataset.page === 'done') renderDone(false);
+    checkAlerts();
+    shown();
+  }
+  if (desktop && desktop.onDataChanged) desktop.onDataChanged((data, shown) => {
+    const wait = !incoming;
+    incoming = { data, shown };
+    if (wait) setTimeout(showIncoming, 60);
+  });
 
   // ===================== Boot =====================
   zoom.init();

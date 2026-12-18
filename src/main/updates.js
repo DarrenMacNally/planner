@@ -8,10 +8,14 @@
 // installs the next time you close Planner. Your data file is backed up just before the update installs,
 // and migrated (if the new version needs it) the first time the new version opens.
 
-const { app, ipcMain } = require('electron');
+const { app, ipcMain, shell } = require('electron');
 const { autoUpdater } = require('electron-updater');
 
 const CHECK_EVERY_MS = 4 * 60 * 60 * 1000;
+// A Mac can only install updates signed with a paid Apple Developer ID, which this app
+// doesn't have yet. There, a new version is announced and the button opens its download.
+const MANUAL = process.platform === 'darwin';
+const RELEASES = 'https://github.com/DarrenMacNally/planner/releases/latest';
 
 function init({ getWindow, store, log }) {
   const send = (status, extra = {}) => {
@@ -20,6 +24,7 @@ function init({ getWindow, store, log }) {
   };
 
   ipcMain.handle('planner:install-update', () => {
+    if (MANUAL) { shell.openExternal(RELEASES); return; }
     store.backup(`before-update-from-${app.getVersion()}`);
     setImmediate(() => autoUpdater.quitAndInstall(true, true));
   });
@@ -31,11 +36,11 @@ function init({ getWindow, store, log }) {
   ipcMain.handle('planner:check-updates', () => check());
 
   autoUpdater.logger = log;
-  autoUpdater.autoDownload = true;
-  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.autoDownload = !MANUAL;
+  autoUpdater.autoInstallOnAppQuit = !MANUAL;
 
   autoUpdater.on('checking-for-update', () => send('checking'));
-  autoUpdater.on('update-available', info => send('downloading', { version: info.version }));
+  autoUpdater.on('update-available', info => send(MANUAL ? 'available' : 'downloading', { version: info.version }));
   autoUpdater.on('update-not-available', () => send('current'));
   autoUpdater.on('download-progress', p => send('downloading', { percent: Math.round(p.percent) }));
   autoUpdater.on('update-downloaded', info => {
