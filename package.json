@@ -13,7 +13,8 @@
     "dist": "electron-builder --win",
     "release": "electron-builder --win --publish always",
     "e2e": "node test/e2e/app.e2e.js",
-    "preview": "node scripts/build-preview.js"
+    "preview": "node scripts/build-preview.js",
+    "e2e:columns": "node test/e2e/columns.e2e.js"
   },
   "build": {
     "appId": "com.darrenmacnally.planner",

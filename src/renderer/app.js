@@ -744,11 +744,14 @@
   // (the + tile too), so there are no big empty gaps. Lists keep their order: each next one
   // goes into whichever column is shortest.
   const masonryOn = () => shell.classList.contains('tall') && !shell.classList.contains('narrow');
+  let masonryKey = '';
+  const masonryCol = new WeakMap();
   function masonry() {
     const items = [...board.children].filter(el => el.matches('.panel, .add-panel'));
     if (!masonryOn()) {
       if (board.classList.contains('masonry')) {
         board.classList.remove('masonry');
+        masonryKey = '';
         items.forEach(el => { el.style.left = el.style.top = ''; });
       }
       return;
@@ -758,8 +761,15 @@
     const w = state.ui.panelWidth, inner = board.clientWidth - padL - parseFloat(cs.paddingRight);
     const n = Math.max(1, Math.floor((inner + PANEL_GAP_PX) / (w + PANEL_GAP_PX)));
     const cols = new Array(n).fill(0);
+    // Columns are only re-dealt when the lists, their order or the number of columns change.
+    // A list growing or shrinking (typing, dragging a task across) just slides the ones under it,
+    // so nothing hops to another column mid-drag.
+    const key = n + '|' + items.map(el => el.dataset.list || el.id).join(',');
+    const keep = key === masonryKey;
+    masonryKey = key;
     items.forEach(el => {
-      const c = cols.indexOf(Math.min(...cols));
+      const c = keep && masonryCol.has(el) ? masonryCol.get(el) : cols.indexOf(Math.min(...cols));
+      masonryCol.set(el, c);
       el.style.left = padL + c * (w + PANEL_GAP_PX) + 'px';
       el.style.top = padT + cols[c] + 'px';
       cols[c] += el.offsetHeight + ROW_GAP_PX;
