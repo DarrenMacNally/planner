@@ -767,14 +767,29 @@
     const key = n + '|' + items.map(el => el.dataset.list || el.id).join(',');
     const keep = key === masonryKey;
     masonryKey = key;
+    // A list you've placed stays in its column (while the window has that many); others go
+    // into whichever column is shortest, left to right.
+    const placed = el => {
+      const dragging = (pdrag && pdrag.el === el) || (settling && settling.el === el);
+      const c = dragging && el._col != null ? el._col : (listById(el.dataset.list) || {}).col;
+      return Number.isInteger(c) && c >= 0 && c < n ? c : null;
+    };
     items.forEach(el => {
-      const c = keep && masonryCol.has(el) ? masonryCol.get(el) : cols.indexOf(Math.min(...cols));
+      const fixed = el.classList.contains('panel') ? placed(el) : null;
+      const c = fixed != null ? fixed : keep && masonryCol.has(el) ? masonryCol.get(el) : cols.indexOf(Math.min(...cols));
       masonryCol.set(el, c);
       el.style.left = padL + c * (w + PANEL_GAP_PX) + 'px';
       el.style.top = padT + cols[c] + 'px';
       cols[c] += el.offsetHeight + ROW_GAP_PX;
     });
     board.style.setProperty('--masonry-h', padT + Math.max(...cols) + 'px');
+    masonryGeom = { padL, w, n };
+  }
+  let masonryGeom = null;
+  // Each shown list's column as laid out now, and putting columns back (Ctrl+Z).
+  const listCols = () => Object.fromEntries(boardLists().map(l => [l.id, l.col ?? null]));
+  function setListCols(cols) {
+    Object.entries(cols).forEach(([id, c]) => { const l = listById(id); if (l) { if (c == null) delete l.col; else l.col = c; } });
   }
   // Lay out again and let anything that jumped (to another column, or up into a gap) glide there.
   function pack() {
@@ -1047,6 +1062,8 @@
       px: r.left, py: r.top, vx: 0,          // position
       wx: 0, wy: 0, wvx: 0, wvy: 0,          // warp (stretch at the grab point) and its velocity
       home: d.kind === 'task' ? { ul: d.el.parentNode, index: [...d.el.parentNode.children].indexOf(d.el) } : null,
+      beforeCols: d.kind === 'panel' ? listCols() : null,
+      beforeLayout: d.kind === 'panel' ? [...board.querySelectorAll('.panel')].map(p => masonryCol.get(p)).join() : null,
       before: d.kind === 'panel' ? listOrder() : d.kind === 'note' ? noteOrder() : d.kind === 'task' ? taskOrder() : null,
     });
     d.raf = requestAnimationFrame(frame);
@@ -1157,15 +1174,19 @@
     const br = board.getBoundingClientRect();
     const x = d.x - br.left + board.scrollLeft, y = d.y - br.top + board.scrollTop;
     const others = [...board.querySelectorAll('.panel')].filter(p => p !== d.el);
-    if (board.classList.contains('masonry')) {
-      // Columns: the list under the pointer makes way, above it or below it by which half the pointer's in.
-      const hit = others.find(p => x >= p.offsetLeft && x <= p.offsetLeft + p.offsetWidth && y >= p.offsetTop - ROW_GAP_PX / 2 && y <= p.offsetTop + p.offsetHeight + ROW_GAP_PX / 2);
-      if (!hit) return;
-      let before = y < hit.offsetTop + hit.offsetHeight / 2 ? hit : hit.nextElementSibling;
+    if (board.classList.contains('masonry') && masonryGeom) {
+      // Columns: the list goes into the column under the pointer, above the first list there
+      // whose middle is below the pointer (or at the bottom). It stays where you put it.
+      const { padL, w, n } = masonryGeom;
+      const c = clamp(Math.floor((x - padL + PANEL_GAP_PX / 2) / (w + PANEL_GAP_PX)), 0, n - 1);
+      const inCol = others.filter(p => masonryCol.get(p) === c);
+      let before = inCol.find(p => y < p.offsetTop + p.offsetHeight / 2);
+      if (!before) before = inCol.length ? inCol[inCol.length - 1].nextElementSibling : d.el.nextElementSibling;
       if (before === d.el) before = d.el.nextElementSibling;
-      if (d.el.nextElementSibling === before || before === d.el) return;
+      if (d.el._col === c && (d.el.nextElementSibling === before || before === d.el)) return;
+      if (d.el._col == null && masonryCol.get(d.el) === c && d.el.nextElementSibling === before) { d.el._col = c; return; }
       const moved = flip([...board.querySelectorAll('.panel, .add-panel')].filter(p => p !== d.el),
-        () => { board.insertBefore(d.el, before); masonry(); }, PANEL_SHIFT_MS, BOUNCE);
+        () => { d.el._col = c; if (before !== d.el) board.insertBefore(d.el, before); masonry(); }, PANEL_SHIFT_MS, BOUNCE);
       moved.forEach(el => setTimeout(() => el.isConnected && jiggle(el, 'x'), ms(PANEL_SHIFT_MS * .45)));
       return;
     }
@@ -1279,9 +1300,16 @@
     } else if (d.kind === 'panel') {
       const order = [...board.querySelectorAll('.panel')].map(p => p.dataset.list);
       reorderLists(order);
+      // Dropped in columns: every list keeps the column it's in now, so the layout stays as arranged.
+      let colsChanged = false;
+      if (d.el._col != null) {
+        board.querySelectorAll('.panel').forEach(p => { const l = listById(p.dataset.list); if (l && masonryCol.has(p)) l.col = masonryCol.get(p); });
+        delete d.el._col;
+        colsChanged = [...board.querySelectorAll('.panel')].map(p => masonryCol.get(p)).join() !== d.beforeLayout;
+      }
       save();
       renderChips();
-      if (order.join() !== d.before.join()) pushUndo({ kind: 'panel', order: d.before });
+      if (order.join() !== d.before.join() || colsChanged) pushUndo({ kind: 'panel', order: d.before, cols: d.beforeCols });
     } else {
       // Dropped into a "Converted" list: it's now a list you're using, so it stays.
       const into = d.el.closest('.panel');
@@ -1339,6 +1367,8 @@
       const tile = $('addPanel');
       const moved = flip([...board.querySelectorAll('.panel, .add-panel')], () => {
         entry.order.forEach(id => { const p = panelFor(id); if (p) board.insertBefore(p, tile); });
+        if (entry.cols) setListCols(entry.cols);
+        masonry();
       }, PANEL_SHIFT_MS, BOUNCE);
       moved.forEach(el => setTimeout(() => el.isConnected && jiggle(el, 'x'), ms(PANEL_SHIFT_MS * .45)));
       const order = listOrder();

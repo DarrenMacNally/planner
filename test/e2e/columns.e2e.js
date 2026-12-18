@@ -83,38 +83,78 @@ const path = require('path');
   const alpha = await centre('#board > .panel:has-text("Alpha")');
   await dragList('Delta', { x: alpha.x, y: alpha.b.y + 20 }, 'list-top');
   assert.equal((await names())[0], 'Delta');
-  // Release without moving onto anything: it goes home.
-  const before = await names();
+  // Taken away and brought back to its own spot: everything ends up where it was.
+  const spots = () => win.$$eval('#board > .panel', l => l.map(e => e.querySelector('.panel-name').textContent + '@' + e.offsetLeft + ',' + e.offsetTop).sort().join(' '));
+  const before = await spots();
   const chh = await win.locator('#board > .panel:has-text("Charlie") .panel-head').boundingBox();
   await dragList('Charlie', { x: chh.x + chh.width - 55, y: chh.y + chh.height / 2 + 5 }, 'list-home', { x: chh.x + chh.width - 60, y: chh.y + 300 });
-  assert.deepEqual(await names(), before);
+  assert.equal(await spots(), before);
   await win.waitForTimeout(600);
   assert.deepEqual(saved().lists.filter(l => l.kind === 'task').map(l => l.name), await names(), 'saved order matches');
+
+  // 1b. You decide the stacking: put a list under another list in any column, and it stays there.
+  const colOf = async name => win.locator('#board > .panel', { hasText: name }).first().evaluate(e => e.offsetLeft);
+  const under = async (name, target) => {
+    const t = await win.locator('#board > .panel', { hasText: target }).first().boundingBox();
+    await dragList(name, { x: t.x + t.width - 60, y: t.y + t.height + 20 }, 'under-' + name, { x: t.x + t.width - 60, y: t.y + t.height + 120 });
+    assert.equal(await colOf(name), await colOf(target), name + ' sits in ' + target + "'s column");
+    const nt = await win.locator('#board > .panel', { hasText: name }).first().boundingBox();
+    assert.ok(nt.y > t.y + t.height - 5, name + ' sits below ' + target);
+  };
+  const first = (await names())[0], firstCol = await colOf(first);
+  let third = null;
+  for (const nm of (await names()).slice(1)) if (await colOf(nm) !== firstCol) { third = nm; break; }
+  const thirdStart = await colOf(third);
+  await under(third, first);
+  const placedLeft = await colOf(third);
+  // Lists growing elsewhere don't move it.
+  const fb = win.locator('#board > .panel', { hasText: first }).first().locator('.composer input');
+  for (const t of ['grow 1', 'grow 2', 'grow 3', 'grow 4']) { await fb.fill(t); await fb.press('Enter'); await win.waitForTimeout(80); }
+  await win.waitForTimeout(800);
+  assert.equal(await colOf(third), placedLeft, 'placed list stays in its column');
+  await checkLayout('placed-grow');
+  await win.waitForTimeout(600);
+  const savedCols = saved().lists.filter(l => l.kind === 'task').map(l => l.col);
+  assert.ok(savedCols.every(c => Number.isInteger(c)), 'columns saved: ' + savedCols);
+  // Ctrl+Z puts it back where it was.
+  await win.click('#pageTitle'); await win.keyboard.press('Control+z'); await win.waitForTimeout(1200);
+  await checkLayout('placed-undo');
+  assert.equal(await colOf(third), thirdStart, 'undo returns it to its column');
+  // Again, and across page switches it holds.
+  await under(third, first);
+  await win.click('.nav-item[data-page="notes"]'); await win.waitForTimeout(800);
+  await win.click('.nav-item[data-page="tasks"]'); await win.waitForTimeout(1000);
+  assert.equal(await colOf(third), placedLeft, 'placement holds across pages');
+  await shot(win, 'placed');
 
   // 2. Scrolled board: drag still tracks the pointer.
   await win.evaluate(() => { document.getElementById('board').scrollTop = 200; });
   await win.waitForTimeout(200);
-  const scrolledTarget = await centre('#board > .panel:has-text("Alpha")');
-  await dragList('Bravo', { x: scrolledTarget.x, y: scrolledTarget.b.y + 30 }, 'list-scrolled');
+  // Into the top of the third column, which may be empty.
+  const bb = await win.locator('#board').boundingBox();
+  const col3x = bb.x + 32 + 2 * (360 + 16) + 60;
+  await dragList('Bravo', { x: col3x, y: bb.y + 40 }, 'list-scrolled');
+  const bravoNow = await win.locator('#board > .panel', { hasText: 'Bravo' }).first().evaluate(e => e.offsetLeft);
+  assert.equal(bravoNow, 32 + 2 * (360 + 16), 'Bravo dropped into the third column');
   await win.evaluate(() => { document.getElementById('board').scrollTop = 0; });
 
   // 3. Task drags: within a list, and across to a list in another column. No list hops columns meanwhile.
   const lefts = () => win.$$eval('#board > .panel', l => l.map(e => (e.dataset.list) + ':' + e.offsetLeft).sort().join(' '));
   const leftsBefore = await lefts();
   const t1 = await win.locator('.task', { hasText: 'Echo 1' }).boundingBox();
-  const t2 = await win.locator('.panel:has-text("Charlie") .task').first().boundingBox();
+  const t2 = await win.locator('.panel:has-text("Bravo") .task').first().boundingBox();
   await win.mouse.move(t1.x + 60, t1.y + t1.height / 2); await win.mouse.down();
   await win.mouse.move(t1.x + 70, t1.y + 30, { steps: 5 });
   await win.mouse.move(t2.x + 60, t2.y + 6, { steps: 25 });
   await win.waitForTimeout(400); await shot(win, 'task-across');
   assert.equal(await lefts(), leftsBefore, 'lists stay in their columns during a task drag');
   await win.mouse.up(); await win.waitForTimeout(1500);
-  assert.ok((await win.locator('.panel:has-text("Charlie") .title').allTextContents()).includes('Echo 1'), 'task moved across columns');
+  assert.ok((await win.locator('.panel:has-text("Bravo") .title').allTextContents()).includes('Echo 1'), 'task moved across columns');
   await checkLayout('task-across');
   assert.equal(await lefts(), leftsBefore, 'lists stay in their columns after a task drag');
   // Ctrl+Z
   await win.click('#pageTitle'); await win.keyboard.press('Control+z'); await win.waitForTimeout(1000);
-  assert.ok(!(await win.locator('.panel:has-text("Charlie") .title').allTextContents()).includes('Echo 1'), 'undo task move');
+  assert.ok(!(await win.locator('.panel:has-text("Bravo") .title').allTextContents()).includes('Echo 1'), 'undo task move');
   await checkLayout('task-undo');
 
   // 4. Bin: a list, then Ctrl+Z brings it back.
