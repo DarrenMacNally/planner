@@ -1020,6 +1020,7 @@
     const r = d.el.getBoundingClientRect();
     const ghost = d.el.cloneNode(true);
     ghost.classList.add('panel-ghost');
+    ghost.style.left = ghost.style.top = ''; // a list placed by masonry() carries its spot inline
     ghost.style.width = r.width + 'px';
     ghost.style.height = r.height + 'px';
     ghost.style.transform = `translate(${r.left}px, ${r.top}px)`;
