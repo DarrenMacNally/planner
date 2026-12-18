@@ -692,3 +692,15 @@ h1 > .wipe-out { -webkit-mask-image: linear-gradient(90deg, transparent 33%, #00
   65% { transform: scale(1.45); opacity: 1; }
   100% { transform: scale(1.6); opacity: 0; }
 }
+
+/* Settings > Data: folder button, with the reset arrow beside it once a folder is picked */
+.folder-pick { display: flex; align-items: center; gap: 6px; min-width: 0; }
+#folderBtn { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: transform .3s var(--ease-spring), background .2s, color .2s, opacity .3s; }
+#folderBtn.offline { opacity: .5; }
+.icon-reset {
+  display: grid; place-items: center; width: 26px; height: 26px; border: 0; border-radius: 8px; padding: 0;
+  background: none; color: var(--muted); cursor: pointer; transition: background .2s, color .2s;
+}
+.icon-reset[hidden] { display: none; }
+.icon-reset svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.icon-reset:hover { background: var(--line); color: var(--text); }

@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain, shell, nativeTheme, screen, protocol, net } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, nativeTheme, screen, protocol, net, dialog } = require('electron');
 const { pathToFileURL } = require('url');
 const fs = require('fs');
 const path = require('path');
@@ -8,6 +8,8 @@ const log = require('electron-log/main');
 const { Store } = require('./store');
 const updates = require('./updates');
 const { Images, usedImageIds } = require('./images');
+const { Sync } = require('./sync');
+const { mergePlanner, sameData } = require('./merge');
 
 log.initialize();
 log.transports.file.level = 'info';
@@ -25,6 +27,7 @@ if (!app.requestSingleInstanceLock()) {
   let win = null;
   let store = null;
   let images = null;
+  let sync = null;
 
   app.on('second-instance', () => {
     if (!win) return;
@@ -113,11 +116,47 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   // ---- Data IPC ----
-  ipcMain.on('planner:load', e => { e.returnValue = store.data; });
-  ipcMain.handle('planner:save', (_e, data) => store.save(data));
+  // The page and the file can both change: the page by you, the file when another
+  // computer's changes arrive through the shared folder. `shown` is the data the page
+  // was last known to have; a save from the page is merged against it, so changes that
+  // arrived meanwhile aren't overwritten. Merged data goes back to the page to show.
+  let shown = null;
+  const sent = new Map(); // push number -> data, until the page says it has it
+  let pushNo = 0;
+  function push(data) {
+    if (!win || win.isDestroyed()) return;
+    sent.set(++pushNo, data);
+    win.webContents.send('planner:data-changed', { n: pushNo, data });
+  }
+  ipcMain.on('planner:load', e => { shown = store.data; e.returnValue = store.data; });
+  ipcMain.handle('planner:save', (_e, data) => {
+    const merged = !shown || sameData(shown, store.data) ? data : mergePlanner(shown, data, store.data);
+    shown = data;
+    const ok = store.save(merged);
+    if (!sameData(merged, data)) push(store.data);
+    if (sync) sync.schedule();
+    return ok;
+  });
+  ipcMain.on('planner:data-shown', (_e, n) => {
+    if (sent.has(n)) shown = sent.get(n);
+    for (const k of sent.keys()) if (k <= n) sent.delete(k);
+  });
+  ipcMain.handle('planner:folder', () => ({ folder: sync.folder, status: sync.status }));
+  ipcMain.handle('planner:choose-folder', async (_e, reset) => {
+    let folder = null;
+    if (!reset) {
+      const r = await dialog.showOpenDialog(win, { defaultPath: sync.folder || undefined, properties: ['openDirectory', 'createDirectory'] });
+      if (r.canceled || !r.filePaths[0]) return { folder: sync.folder, status: sync.status };
+      folder = r.filePaths[0];
+    }
+    const status = await sync.setFolder(folder);
+    log.info(`[main] data folder: ${folder || 'this computer'} (${status})`);
+    return { folder: sync.folder, status };
+  });
   ipcMain.handle('planner:info', () => ({
     version: app.getVersion(),
     dataFile: store.file,
+    platform: process.platform,
     readOnly: store.readOnly,
   }));
   ipcMain.handle('planner:open-data-folder', () => shell.openPath(store.dir));
@@ -133,6 +172,8 @@ if (!app.requestSingleInstanceLock()) {
     store.open();
     images = new Images(app.getPath('userData'), { log });
     if (!store.readOnly) images.prune(usedImageIds(store.data));
+    sync = new Sync({ store, localDir: app.getPath('userData'), log, onMerged: data => push(data) });
+    sync.start();
     protocol.handle('planner-img', req => {
       const file = images.file(decodeURIComponent(new URL(req.url).pathname.slice(1)));
       if (!file || !fs.existsSync(file)) return new Response('', { status: 404 });
