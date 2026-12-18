@@ -21,7 +21,8 @@
   const PANEL_TEAR_PX      = 150;  // how far you pull a list before it pops off the board
   const TASK_TEAR_PX       = 110;  // same for a task
   const UNDO_LIMIT         = 10;   // how many actions Ctrl+Z remembers
-  const ROW_GAP_PX         = 44;   // space between rows of lists in a tall window
+  const ROW_GAP_PX         = 24;   // space between lists stacked in a column in a tall window
+  const PANEL_GAP_PX       = 16;   // space between columns (the board's gap)
   const TAB_TEAR_PX        = 70;   // how far a note tab stretches before it pops free
   const BIN_HIT_PX         = 129;  // let go within this distance of the bin's centre to delete
   const BIN_REACH_PX       = 200;  // the lid starts lifting this far outside that
@@ -739,11 +740,57 @@
     boardPos.clear();
     board.querySelectorAll('.panel, .add-panel').forEach(el => boardPos.set(el, { x: el.offsetLeft, y: el.offsetTop }));
   }
+  // In a tall window the lists stack in columns, each one tucked up under the list above it
+  // (the + tile too), so there are no big empty gaps. Lists keep their order: each next one
+  // goes into whichever column is shortest.
+  const masonryOn = () => shell.classList.contains('tall') && !shell.classList.contains('narrow');
+  function masonry() {
+    const items = [...board.children].filter(el => el.matches('.panel, .add-panel'));
+    if (!masonryOn()) {
+      if (board.classList.contains('masonry')) {
+        board.classList.remove('masonry');
+        items.forEach(el => { el.style.left = el.style.top = ''; });
+      }
+      return;
+    }
+    board.classList.add('masonry');
+    const cs = getComputedStyle(board), padL = parseFloat(cs.paddingLeft), padT = parseFloat(cs.paddingTop);
+    const w = state.ui.panelWidth, inner = board.clientWidth - padL - parseFloat(cs.paddingRight);
+    const n = Math.max(1, Math.floor((inner + PANEL_GAP_PX) / (w + PANEL_GAP_PX)));
+    const cols = new Array(n).fill(0);
+    items.forEach(el => {
+      const c = cols.indexOf(Math.min(...cols));
+      el.style.left = padL + c * (w + PANEL_GAP_PX) + 'px';
+      el.style.top = padT + cols[c] + 'px';
+      cols[c] += el.offsetHeight + ROW_GAP_PX;
+    });
+    board.style.setProperty('--masonry-h', padT + Math.max(...cols) + 'px');
+  }
+  // Lay out again and let anything that jumped (to another column, or up into a gap) glide there.
+  function pack() {
+    masonry();
+    if (pdrag && pdrag.kind === 'panel') { readBoardPos(); return; } // the dragged list's slot moves with flip()
+    board.querySelectorAll('.panel, .add-panel').forEach(el => {
+      const old = boardPos.get(el);
+      if (!old) return;
+      const dx = old.x - el.offsetLeft, dy = old.y - el.offsetTop;
+      if (Math.hypot(dx, dy) < 24) return;
+      el.getAnimations().forEach(a => { if (a.id === 'relayout') a.cancel(); });
+      const a = el.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }],
+        { duration: ms(PANEL_SHIFT_MS + 140), easing: BOUNCE, composite: 'add' });
+      a.id = 'relayout';
+    });
+    readBoardPos();
+  }
+  let packRaf = 0;
+  const schedulePack = () => { if (!packRaf) packRaf = requestAnimationFrame(() => { packRaf = 0; if (!winAnim) pack(); }); };
+  const panelSizes = new ResizeObserver(() => { if (masonryOn()) schedulePack(); });
   let layoutRaf = 0;
   function relayout() {
     layoutRaf = 0;
     if (winAnim) return;
     shell.classList.toggle('tall', innerHeight > innerWidth);
+    masonry();
     if (pdrag || settling || shell.classList.contains('narrow')) { readBoardPos(); return; }
     board.querySelectorAll('.panel, .add-panel').forEach(el => {
       const old = boardPos.get(el);
@@ -759,8 +806,11 @@
   }
   addEventListener('resize', () => { if (!layoutRaf) layoutRaf = requestAnimationFrame(relayout); });
   let posRaf = 0;
-  new MutationObserver(() => { if (!posRaf) posRaf = requestAnimationFrame(() => { posRaf = 0; readBoardPos(); }); })
-    .observe(board, { childList: true, subtree: true });
+  new MutationObserver(() => {
+    panelSizes.disconnect();
+    board.querySelectorAll(':scope > .panel, :scope > .add-panel').forEach(el => panelSizes.observe(el));
+    if (!posRaf) posRaf = requestAnimationFrame(() => { posRaf = 0; if (masonryOn() && !winAnim) pack(); else readBoardPos(); });
+  }).observe(board, { childList: true, subtree: true });
 
   // ===================== Events =====================
   navItems.forEach(b => b.addEventListener('click', () => { setPage(b.dataset.page, { from: b }); save(); }));
@@ -1096,6 +1146,18 @@
     const br = board.getBoundingClientRect();
     const x = d.x - br.left + board.scrollLeft, y = d.y - br.top + board.scrollTop;
     const others = [...board.querySelectorAll('.panel')].filter(p => p !== d.el);
+    if (board.classList.contains('masonry')) {
+      // Columns: the list under the pointer makes way, above it or below it by which half the pointer's in.
+      const hit = others.find(p => x >= p.offsetLeft && x <= p.offsetLeft + p.offsetWidth && y >= p.offsetTop - ROW_GAP_PX / 2 && y <= p.offsetTop + p.offsetHeight + ROW_GAP_PX / 2);
+      if (!hit) return;
+      let before = y < hit.offsetTop + hit.offsetHeight / 2 ? hit : hit.nextElementSibling;
+      if (before === d.el) before = d.el.nextElementSibling;
+      if (d.el.nextElementSibling === before || before === d.el) return;
+      const moved = flip([...board.querySelectorAll('.panel, .add-panel')].filter(p => p !== d.el),
+        () => { board.insertBefore(d.el, before); masonry(); }, PANEL_SHIFT_MS, BOUNCE);
+      moved.forEach(el => setTimeout(() => el.isConnected && jiggle(el, 'x'), ms(PANEL_SHIFT_MS * .45)));
+      return;
+    }
     // In a tall window the lists wrap into rows: find the row under the pointer first.
     const pos = p => ({ p, left: p.offsetLeft - board.offsetLeft, top: p.offsetTop - board.offsetTop, w: p.offsetWidth });
     const all = others.map(pos);

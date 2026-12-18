@@ -174,9 +174,12 @@ h1 { font-size: 28px; font-weight: 650; letter-spacing: -.025em; margin: 0; }
 .add-panel:hover { color: var(--text); }
 .add-panel:active { transform: scale(.92); }
 
-/* Tall window: lists wrap into rows with generous space between them */
-.shell.tall:not(.narrow) .board { flex-wrap: wrap; row-gap: 44px; align-content: flex-start; overflow-x: hidden; overflow-y: auto; }
+/* Tall window: lists stack in columns, each tucked up under the one above (placed by masonry() in app.js) */
+.shell.tall:not(.narrow) .board { flex-wrap: wrap; row-gap: 24px; align-content: flex-start; overflow-x: hidden; overflow-y: auto; }
 .shell.tall:not(.narrow) .panel { max-height: none; }
+.board.masonry { display: block; position: relative; }
+.board.masonry > .panel, .board.masonry > .add-panel { position: absolute; margin: 0; }
+.board.masonry::after { content: ""; position: absolute; left: 0; top: var(--masonry-h, 0); width: 1px; height: 4px; }
 
 /* Compact view: one list at a time, like the original single-list app */
 .shell.narrow .topbar { padding: 20px 20px 0; }
