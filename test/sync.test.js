@@ -91,3 +91,38 @@ test('back to this computer only', async () => {
   assert.equal(pc.sync.folder, null);
   assert.deepEqual(titles(pc), ['Milk']);
 });
+
+test('a task saved while a sync is under way is not lost', async () => {
+  const shared = tmp();
+  const pc = computer(shared, [{ id: 'A', name: 'Home', tasks: [task('1', 'Milk')] }]);
+  await pc.join();
+  const mac = computer(shared);
+  await mac.join();
+  edit(mac, d => d.lists[0].tasks.push(task('3', 'From Mac')));
+  await mac.sync.run();
+  // The PC saves its own new task midway through merging in the Mac's.
+  const copyPictures = pc.sync._syncImages.bind(pc.sync);
+  pc.sync._syncImages = async d => { edit(pc, x => x.lists[0].tasks.push(task('2', 'From PC'))); return copyPictures(d); };
+  await pc.sync.run();
+  pc.sync._syncImages = copyPictures;
+  assert.deepEqual(titles(pc), ['From Mac', 'From PC', 'Milk']);
+  await mac.sync.run();
+  assert.deepEqual(titles(mac), ['From Mac', 'From PC', 'Milk']);
+});
+
+test('two computers writing the shared file at the same moment both keep their tasks', async () => {
+  const shared = tmp();
+  const file = path.join(shared, 'planner-data.json');
+  const pc = computer(shared, [{ id: 'A', name: 'Home', tasks: [task('1', 'Milk')] }]);
+  await pc.join();
+  await pc.sync.run(); // the PC reads its own write back: that version is common ground
+  const before = JSON.parse(fs.readFileSync(file, 'utf8'));
+  edit(pc, d => d.lists[0].tasks.push(task('2', 'From PC')));
+  await pc.sync.run();
+  // The Mac had read the same file, and its rename lands just after the PC's, replacing it.
+  before.lists[0].tasks.push(task('3', 'From Mac'));
+  fs.writeFileSync(file, JSON.stringify(before, null, 2));
+  await pc.sync.run();
+  assert.deepEqual(titles(pc), ['From Mac', 'From PC', 'Milk']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).lists[0].tasks.map(t => t.title).sort(), ['From Mac', 'From PC', 'Milk']);
+});

@@ -45,6 +45,7 @@ class Sync {
     this.timer = null;
     this.retry = null;
     this.prunedAt = 0;
+    this.baseRaw = null; // the shared file's text that sync-base.json holds
     this.lastRaw = null; // the shared file's text as last read or written
     try { this.folder = JSON.parse(fs.readFileSync(this.configFile, 'utf8')).folder || null; } catch (e) { /* none set */ }
   }
@@ -88,8 +89,16 @@ class Sync {
     const folder = this.folder;
     await fsp.access(folder); // never create the folder itself: a missing NAS mount must not become a local folder
     const theirsRaw = await fsp.readFile(this.file, 'utf8').catch(e => { if (e.code === 'ENOENT') return null; throw e; });
-    const mine = this.store.data;
+    let mine = this.store.data;
     let merged = mine;
+    // The base must be a version both sides really had. Our own write only counts once it is
+    // read back unchanged: another computer can swap in its file at the same moment (renames
+    // on a share can't be made all-or-nothing), and taking what we wrote as the base would then
+    // make its tasks look deleted, or ours lost.
+    let common = null;
+    if (theirsRaw !== null && theirsRaw === this.lastRaw && this.baseRaw !== theirsRaw) {
+      try { this._writeBase(JSON.parse(theirsRaw)); this.baseRaw = theirsRaw; } catch (e) { /* unreadable: leave the base */ }
+    }
     if (theirsRaw !== null && theirsRaw !== this.lastRaw) {
       let parsed;
       try { parsed = JSON.parse(theirsRaw); } catch (e) {
@@ -108,12 +117,21 @@ class Sync {
       // A new computer joining takes what's there; a new folder takes this computer's data.
       merged = base ? mergePlanner(base, mine, m.data) : isBlank(mine) ? m.data : isBlank(m.data) ? mine : mergePlanner(null, mine, m.data);
       if (!base) this.store.backup('before-joining-folder');
+      common = m.data;
     }
     if (folder !== this.folder) return; // the folder was changed meanwhile
 
     // Pictures first, so no computer sees a task before its picture.
     await this._syncImages(merged);
 
+    // While the shared folder was being read and the pictures copied, this computer may have
+    // saved again (a task typed just now). Fold that in rather than saving over it. Nothing
+    // awaits between here and store.save, so no other save can slip in.
+    const now = this.store.data;
+    if (now !== mine) {
+      merged = merged === mine ? now : mergePlanner(mine, now, merged);
+      mine = now;
+    }
     if (!sameData(merged, mine)) {
       this.store.save(merged);
       merged = this.store.data;
@@ -129,10 +147,12 @@ class Sync {
       if (now !== theirsRaw) { await fsp.rm(tmp, { force: true }); this.schedule(0); return; } // changed while we merged: go again
       await fsp.rename(tmp, this.file);
       this.lastRaw = text;
+      if (common) { this._writeBase(common); this.baseRaw = theirsRaw; }
     } else {
       this.lastRaw = theirsRaw;
+      this._writeBase(merged);
+      this.baseRaw = theirsRaw;
     }
-    this._writeBase(merged);
     this.status = 'ok';
   }
 
@@ -170,6 +190,7 @@ class Sync {
     this.store.backup('before-folder-change');
     this.folder = folder || null;
     this.lastRaw = null;
+    this.baseRaw = null;
     this.status = this.folder ? 'offline' : 'off';
     fs.writeFileSync(this.configFile, JSON.stringify({ folder: this.folder }));
     this.start(false);
