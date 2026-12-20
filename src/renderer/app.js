@@ -3158,6 +3158,24 @@
     });
   }
 
+  // ===================== Settings: launch on startup =====================
+  // Windows and macOS start Planner when you sign in. Not offered where it can't work.
+  const loginBox = $('launchAtLogin');
+  const showLogin = on => loginBox.setAttribute('aria-checked', on ? 'true' : 'false');
+  if (desktop && desktop.launchAtLogin) {
+    desktop.launchAtLogin().then(on => {
+      if (on == null) { $('startupGroup').hidden = true; return; }
+      showLogin(on);
+    }, () => { $('startupGroup').hidden = true; });
+    loginBox.addEventListener('click', async () => {
+      const want = loginBox.getAttribute('aria-checked') !== 'true';
+      showLogin(want);
+      try { const on = await desktop.launchAtLogin(want); if (on != null) showLogin(on); } catch (e) { showLogin(!want); }
+    });
+  } else {
+    loginBox.addEventListener('click', () => showLogin(loginBox.getAttribute('aria-checked') !== 'true')); // preview: look only
+  }
+
   // ===================== Settings: list width =====================
   const widthInput = $('panelWidth');
   const applyPanelWidth = () => root.style.setProperty('--panel-w', state.ui.panelWidth + 'px');

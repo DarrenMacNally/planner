@@ -10,6 +10,7 @@ const updates = require('./updates');
 const { Images, usedImageIds } = require('./images');
 const { Sync } = require('./sync');
 const { mergePlanner, sameData } = require('./merge');
+const { launchAtLogin } = require('./login');
 
 log.initialize();
 log.transports.file.level = 'info';
@@ -159,6 +160,7 @@ if (!app.requestSingleInstanceLock()) {
     platform: process.platform,
     readOnly: store.readOnly,
   }));
+  ipcMain.handle('planner:launch-at-login', (_e, on) => launchAtLogin(app, process.platform, on));
   ipcMain.handle('planner:open-data-folder', () => shell.openPath(store.dir));
   ipcMain.handle('planner:image-save', (_e, { id, ext, bytes, thumb }) => images.save(id, ext, bytes, thumb));
   // The page sends every picture id it still needs (tasks plus anything Ctrl+Z could bring back).

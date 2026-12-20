@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('plannerDesktop', {
   save: data => ipcRenderer.invoke('planner:save', data),
   info: () => ipcRenderer.invoke('planner:info'),
   openDataFolder: () => ipcRenderer.invoke('planner:open-data-folder'),
+  launchAtLogin: on => ipcRenderer.invoke('planner:launch-at-login', on),
   dataFolder: () => ipcRenderer.invoke('planner:folder'),
   chooseDataFolder: reset => ipcRenderer.invoke('planner:choose-folder', !!reset),
   onDataChanged: fn => ipcRenderer.on('planner:data-changed', (_e, m) => fn(m.data, () => ipcRenderer.send('planner:data-shown', m.n))),

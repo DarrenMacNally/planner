@@ -177,6 +177,9 @@ const path = require('path');
   await win.click('#checkBtn');
   await win.waitForFunction(() => document.getElementById('checkBtn').textContent.includes('check'));
   await shot(win, 'settings');
+  // Launch on startup isn't offered in a development run (or on Linux): it would register Electron itself.
+  assert.equal(await win.evaluate(() => window.plannerDesktop.launchAtLogin()), null);
+  assert.equal(await win.$eval('#startupGroup', e => e.hidden), true);
   // Palette: open Light mode and change a colour.
   await win.click('[data-theme-edit="dark"] .expander-head');
   await win.waitForTimeout(500);

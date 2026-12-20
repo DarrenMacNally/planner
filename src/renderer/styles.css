@@ -704,3 +704,18 @@ h1 > .wipe-out { -webkit-mask-image: linear-gradient(90deg, transparent 33%, #00
 .icon-reset[hidden] { display: none; }
 .icon-reset svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .icon-reset:hover { background: var(--line); color: var(--text); }
+
+/* Settings checkbox (Launch app on startup): rounded, fills with the accent, tick draws in */
+.tick-box {
+  width: 24px; height: 24px; margin-right: 6px; padding: 0; border: 0; border-radius: 8px; cursor: pointer;
+  display: grid; place-items: center; background: var(--panel); box-shadow: inset 0 0 0 1.5px var(--line);
+  transition: background .25s var(--ease-out), box-shadow .25s var(--ease-out), transform .3s var(--ease-spring);
+}
+.tick-box svg { width: 16px; height: 16px; fill: none; stroke: #fff; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.tick-box path { stroke-dasharray: 20; stroke-dashoffset: 20; transition: stroke-dashoffset .3s var(--ease-out); }
+.tick-box[aria-checked="true"] { background: var(--accent); box-shadow: inset 0 0 0 1.5px var(--accent); }
+.tick-box[aria-checked="true"] path { stroke-dashoffset: 0; transition-delay: .06s; }
+.tick-box:hover { box-shadow: inset 0 0 0 1.5px var(--muted); }
+.tick-box[aria-checked="true"]:hover { box-shadow: inset 0 0 0 1.5px var(--accent); }
+.tick-box:active { transform: scale(.88); }
+.settings-group[hidden] { display: none; }
